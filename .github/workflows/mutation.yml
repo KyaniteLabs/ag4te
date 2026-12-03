@@ -30,7 +30,7 @@ jobs:
       - name: Install pinned tools on Python 3.12
         run: |
           uv venv --python 3.12 .venv
-          uv pip install --python .venv pytest==9.1.1 mutmut==3.8.0 sqlite-utils
+          uv pip install --python .venv pytest==9.1.1 mutmut==3.8.0
       - name: Mutation score of the era subsystem (break below 80%)
         shell: bash
         run: |
