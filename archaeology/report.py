@@ -14,6 +14,8 @@ from archaeology.visualization.design_system import (
     head_bundle,
 )
 
+from .errors import retry_message, shell_arg
+
 ANALYSIS_FILES = [
     "analysis-sdlc-gap-finder.json",
     "analysis-ml-pattern-mapper.json",
@@ -406,7 +408,12 @@ def export_report(
         return export_markdown_report(project_name, project_root, output_path=output_path)
     if fmt == "html":
         return export_html_report(project_name, project_root, output_path=output_path)
-    raise ValueError(f"Unsupported report format: {fmt}")
+    raise ValueError(
+        retry_message(
+            f"Unsupported report format: {fmt}",
+            f"devarch export-report {shell_arg(project_name)} --format markdown",
+        )
+    )
 
 
 def export_public_case_study(

@@ -3,6 +3,7 @@
 from html.parser import HTMLParser
 from pathlib import Path
 
+from ..errors import retry_message, shell_arg
 from ..provenance import verify_artifact
 
 
@@ -26,10 +27,20 @@ class HistoryParser(HTMLParser):
 def validate_history(project):
     path = Path(project) / "deliverables/visuals/archaeology.html"
     if not path.is_file():
-        raise ValueError("Generated history HTML missing; run visualize first")
+        raise ValueError(
+            retry_message(
+                "Generated history HTML missing; run visualize first",
+                f"devarch visualize {shell_arg(Path(project).name)} && devarch validate {shell_arg(Path(project).name)}",
+            )
+        )
     verify_artifact(project, path)
     parser = HistoryParser()
     parser.feed(path.read_text(encoding="utf-8"))
     parser.close()
     if parser.unsafe or not {"html", "title", "h1", "table", "caption"}.issubset(parser.tags):
-        raise ValueError("Generated history HTML is incomplete or contains active content")
+        raise ValueError(
+            retry_message(
+                "Generated history HTML is incomplete or contains active content",
+                f"devarch visualize {shell_arg(Path(project).name)} && devarch validate {shell_arg(Path(project).name)}",
+            )
+        )

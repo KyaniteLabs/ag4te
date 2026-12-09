@@ -257,54 +257,116 @@ def _project_description(name: str, meta: dict) -> str:
     return f"{commits:,} commits of development history"
 
 
-def generate_master_dashboard(
-    projects: list[dict[str, Any]],
-    api_section_html: str = "",
-    api_repos: list[dict[str, Any]] | None = None,
-) -> str:
-    """Generate the master dashboard HTML."""
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    api_repos = api_repos or []
+# ── Master dashboard: stylesheet, scripts and section builders ──────────────
+#
+# generate_master_dashboard used to inline ~600 lines of CSS, JS and HTML in one
+# f-string. The static pieces now live in module constants (single braces), the
+# data-dependent chart JS is built by _master_chart_js, and each page section is
+# rendered by a helper under the function-size cap.
 
+
+def _proj_commits(p: dict[str, Any]) -> int:
+    """Commit count of one discovered project, 0 when the metric is absent."""
+    c = p["meta"].get("commits", 0)
+    return c if isinstance(c, int) else 0
+
+
+def _master_agg(projects: list[dict[str, Any]], api_repos: list[dict[str, Any]]) -> dict[str, Any]:
+    """Hero counters shared by the shell: repos, commits, deliverables, networks."""
+    mined_commits = sum(_proj_commits(p) for p in projects)
     api_commits = sum(r["commits"] for r in api_repos if isinstance(r["commits"], int))
-    if api_repos:
-        print(f"  API repos: {len(api_repos)} repos, {api_commits:,} commits")
-    else:
-        print("  WARNING: No API repos loaded")
+    total_commits = mined_commits + api_commits
+    owners = set(r["owner"] for r in api_repos) | {"mined"}
+    total_repos = len(projects) + len(api_repos)
+    return {
+        "api_commits": api_commits,
+        "total_repos": total_repos,
+        "total_commits": total_commits,
+        "total_commits_fmt": f"{total_commits:,}",
+        "total_repos_fmt": f"{total_repos:,}",
+        "total_deliverables": sum(p.get("total_deliverables", 0) for p in projects),
+        "n_networks": len(owners),
+    }
 
-    # Sort projects by commit count (descending) — richest first
-    def _proj_commits(p: dict) -> int:
+
+def _master_chart_series(
+    projects: list[dict[str, Any]],
+    api_repos: list[dict[str, Any]],
+    projects_sorted: list[dict[str, Any]],
+) -> dict[str, str]:
+    """JSON series for the four cross-project charts, keyed by placeholder name."""
+    all_repos_chart = []
+    for p in projects:
         c = p["meta"].get("commits", 0)
-        return c if isinstance(c, int) else 0
+        if isinstance(c, int) and c > 0:
+            all_repos_chart.append({"name": p["name"].upper(), "commits": c})
+    for r in api_repos:
+        c = r.get("commits", 0)
+        if isinstance(c, int) and c > 0:
+            all_repos_chart.append({"name": r["name"], "commits": c})
+    all_repos_chart.sort(key=lambda x: x["commits"], reverse=True)
+    top_chart = all_repos_chart[:12]
 
-    projects_sorted = sorted(projects, key=_proj_commits, reverse=True)
+    lang_dist: dict[str, int] = {}
+    for r in api_repos:
+        lang = r.get("language") or "Unknown"
+        lang_dist[lang] = lang_dist.get(lang, 0) + 1
 
-    # Separate featured (top project) from the rest
-    featured = projects_sorted[0] if projects_sorted else None
-    rest_projects = projects_sorted[1:] if len(projects_sorted) > 1 else []
+    cat_totals: dict[str, int] = {}
+    for p in projects:
+        for cat_name, files in p.get("deliverables", {}).items():
+            cat_totals[cat_name] = cat_totals.get(cat_name, 0) + len(files)
 
-    # ── Featured card ──
-    featured_html = ""
-    if featured:
-        fm = featured["meta"]
-        fc = fm.get("commits", "—")
-        fc_fmt = f"{fc:,}" if isinstance(fc, int) else str(fc)
-        fe = fm.get("era_count", 0)
-        fad = fm.get("active_days", "—")
-        fd = featured.get("total_deliverables", 0)
-        fviz = ""
-        for viz in featured["visuals"]:
-            fviz += f'<a href="{viz["href"]}" class="fviz-link">{viz["name"]}</a>\n            '
+    return {
+        "chart_repo_labels": json.dumps([r["name"][:22] for r in top_chart]),
+        "chart_repo_commits": json.dumps([r["commits"] for r in top_chart]),
+        "chart_lang_labels": json.dumps(list(lang_dist.keys())),
+        "chart_lang_counts": json.dumps(list(lang_dist.values())),
+        "chart_cat_labels": json.dumps(
+            [CATEGORIES.get(k, {}).get("label", k.title()) for k in cat_totals]
+        ),
+        "chart_cat_counts": json.dumps(list(cat_totals.values())),
+        "chart_cat_colors": json.dumps(
+            [CATEGORIES.get(k, {}).get("color", "#6a7888") for k in cat_totals]
+        ),
+        "chart_proj_names": json.dumps([p["name"].upper() for p in projects_sorted]),
+        "chart_proj_days_json": json.dumps(
+            [
+                p["meta"].get("active_days", 0)
+                if isinstance(p["meta"].get("active_days"), int)
+                else 0
+                for p in projects_sorted
+            ]
+        ),
+        "chart_proj_eras_json": json.dumps(
+            [p["meta"].get("era_count", 0) or 0 for p in projects_sorted]
+        ),
+    }
 
-        # Category pills
-        cat_pills = ""
-        for cat_name, cat_meta in CATEGORIES.items():
-            count = len(featured.get("deliverables", {}).get(cat_name, []))
-            if count:
-                color = cat_meta["color"]
-                cat_pills += f'<span class="cat-pill" style="background:{color}22;color:{color};border:1px solid {color}44">{cat_meta["label"]} {count}</span>\n'
 
-        featured_html = f"""
+def _cat_pills(proj: dict[str, Any]) -> str:
+    """Category pills for one project card (featured or regular)."""
+    pills = ""
+    for cat_name, cat_meta in CATEGORIES.items():
+        count = len(proj.get("deliverables", {}).get(cat_name, []))
+        if count:
+            color = cat_meta["color"]
+            pills += f'<span class="cat-pill" style="background:{color}22;color:{color};border:1px solid {color}44">{cat_meta["label"]} {count}</span>\n'
+    return pills
+
+
+def _featured_card(featured: dict[str, Any]) -> str:
+    """The featured (most commits) project card."""
+    fm = featured["meta"]
+    fc = fm.get("commits", "—")
+    fc_fmt = f"{fc:,}" if isinstance(fc, int) else str(fc)
+    fe = fm.get("era_count", 0)
+    fad = fm.get("active_days", "—")
+    fd = featured.get("total_deliverables", 0)
+    fviz = ""
+    for viz in featured["visuals"]:
+        fviz += f'<a href="{viz["href"]}" class="fviz-link">{viz["name"]}</a>\n            '
+    return f"""
 <div class="section-wrap">
   <a href="{featured["name"]}/" class="featured-card">
     <div class="featured-main">
@@ -317,7 +379,7 @@ def generate_master_dashboard(
         <div class="fstat"><span class="fstat-val">{fad}</span><span class="fstat-lbl">{_pluralize(fad if isinstance(fad, int) else 0, "active day")}</span></div>
         <div class="fstat"><span class="fstat-val">{fd}</span><span class="fstat-lbl">{_pluralize(fd, "deliverable")}</span></div>
       </div>
-      <div class="cat-pills">{cat_pills}</div>
+      <div class="cat-pills">{_cat_pills(featured)}</div>
     </div>
     <div class="featured-links" onclick="event.stopPropagation()">
       {fviz}
@@ -325,30 +387,19 @@ def generate_master_dashboard(
   </a>
 </div>"""
 
-    # ── Project cards (rest) ──
-    project_cards = ""
-    for proj in rest_projects:
-        meta = proj["meta"]
-        commits = meta.get("commits", "—")
-        eras = meta.get("era_count", 0)
-        active_days = meta.get("active_days", "—")
-        total_deliverables = proj.get("total_deliverables", 0)
-        commits_fmt = f"{commits:,}" if isinstance(commits, int) else str(commits)
-        viz_links = ""
-        for viz in proj["visuals"]:
-            viz_links += (
-                f'<a href="{viz["href"]}" class="viz-link">{viz["name"]}</a>\n              '
-            )
 
-        # Category pills
-        cat_pills = ""
-        for cat_name, cat_meta in CATEGORIES.items():
-            count = len(proj.get("deliverables", {}).get(cat_name, []))
-            if count:
-                color = cat_meta["color"]
-                cat_pills += f'<span class="cat-pill" style="background:{color}22;color:{color};border:1px solid {color}44">{cat_meta["label"]} {count}</span>\n'
-
-        project_cards += f"""
+def _project_card(proj: dict[str, Any]) -> str:
+    """One regular project card."""
+    meta = proj["meta"]
+    commits = meta.get("commits", "—")
+    eras = meta.get("era_count", 0)
+    active_days = meta.get("active_days", "—")
+    total_deliverables = proj.get("total_deliverables", 0)
+    commits_fmt = f"{commits:,}" if isinstance(commits, int) else str(commits)
+    viz_links = ""
+    for viz in proj["visuals"]:
+        viz_links += f'<a href="{viz["href"]}" class="viz-link">{viz["name"]}</a>\n              '
+    return f"""
         <a href="{proj["name"]}/" class="project-card">
           <div class="card-header">
             <h2 class="card-title">{proj["name"].upper()}</h2>
@@ -359,77 +410,26 @@ def generate_master_dashboard(
             <div class="stat"><span class="stat-value">{eras if eras else "—"}</span><span class="stat-label">{_pluralize(eras, "era")}</span></div>
             <div class="stat"><span class="stat-value">{active_days}</span><span class="stat-label">{_pluralize(active_days if isinstance(active_days, int) else 0, "active day")}</span></div>
           </div>
-          <div class="cat-pills">{cat_pills}</div>
+          <div class="cat-pills">{_cat_pills(proj)}</div>
           <div class="card-links" onclick="event.stopPropagation()">
             {viz_links}
           </div>
         </a>"""
 
-    # ── Aggregate stats ──
-    mined_commits = sum(
-        p["meta"].get("commits", 0) for p in projects if isinstance(p["meta"].get("commits"), int)
-    )
-    total_repos = len(projects) + len(api_repos)
-    total_commits = mined_commits + api_commits
-    total_commits_fmt = f"{total_commits:,}"
-    total_repos_fmt = f"{total_repos:,}"
-    total_deliverables = sum(p.get("total_deliverables", 0) for p in projects)
-    owners = set(r["owner"] for r in api_repos) | {"mined"}
-    n_networks = len(owners)
 
-    # ── Cross-project chart data ──
-    all_repos_chart = []
-    for p in projects:
-        c = p["meta"].get("commits", 0)
-        if isinstance(c, int) and c > 0:
-            all_repos_chart.append({"name": p["name"].upper(), "commits": c})
-    for r in api_repos:
-        c = r.get("commits", 0)
-        if isinstance(c, int) and c > 0:
-            all_repos_chart.append({"name": r["name"], "commits": c})
-    all_repos_chart.sort(key=lambda x: x["commits"], reverse=True)
-    top_chart = all_repos_chart[:12]
-    chart_repo_labels = json.dumps([r["name"][:22] for r in top_chart])
-    chart_repo_commits = json.dumps([r["commits"] for r in top_chart])
-
-    lang_dist: dict[str, int] = {}
-    for r in api_repos:
-        lang = r.get("language") or "Unknown"
-        lang_dist[lang] = lang_dist.get(lang, 0) + 1
-    chart_lang_labels = json.dumps(list(lang_dist.keys()))
-    chart_lang_counts = json.dumps(list(lang_dist.values()))
-
-    cat_totals: dict[str, int] = {}
-    for p in projects:
-        for cat_name, files in p.get("deliverables", {}).items():
-            cat_totals[cat_name] = cat_totals.get(cat_name, 0) + len(files)
-    cat_display = [CATEGORIES.get(k, {}).get("label", k.title()) for k in cat_totals]
-    chart_cat_labels = json.dumps(cat_display)
-    chart_cat_counts = json.dumps(list(cat_totals.values()))
-    chart_cat_colors = json.dumps(
-        [CATEGORIES.get(k, {}).get("color", "#6a7888") for k in cat_totals]
-    )
-
-    chart_proj_names = json.dumps([p["name"].upper() for p in projects_sorted])
-    chart_proj_days = [
-        p["meta"].get("active_days", 0) if isinstance(p["meta"].get("active_days"), int) else 0
-        for p in projects_sorted
-    ]
-    chart_proj_eras = [p["meta"].get("era_count", 0) or 0 for p in projects_sorted]
-    chart_proj_days_json = json.dumps(chart_proj_days)
-    chart_proj_eras_json = json.dumps(chart_proj_eras)
-
-    # ── API repos section (collapsed by default) ──
-    api_section = ""
-    if api_repos:
-        # Build filter buttons
-        owner_filters = ""
-        for owner in sorted(set(r["owner"] for r in api_repos)):
-            label = "KyaniteLabs" if "kyanite" in owner.lower() else "Personal"
-            owner_filters += (
-                f'<button class="filter-btn" data-filter="{owner}">{label}</button>\n          '
-            )
-        api_section = f"""
+def _api_section(
+    api_repos: list[dict[str, Any]], api_commits: int, n_networks: int, api_section_html: str
+) -> str:
+    """Collapsible "All GitHub Repos" block; empty when there are no API repos."""
+    if not api_repos:
+        return ""
+    owner_filters = ""
+    for owner in sorted(set(r["owner"] for r in api_repos)):
+        label = "KyaniteLabs" if "kyanite" in owner.lower() else "Personal"
+        owner_filters += (
+            f'<button class="filter-btn" data-filter="{owner}">{label}</button>\n          '
+        )
+    return f"""
 <div class="section-wrap">
   <h2 class="collapsible-header collapsed" id="api-toggle">
     <span>All GitHub Repos ({len(api_repos)})</span>
@@ -446,26 +446,27 @@ def generate_master_dashboard(
   </div>
 </div>"""
 
-    # ── Cross-Repo Analysis section ──
-    cross_repo_section = ""
+
+def _cross_repo_section() -> str:
+    """Cross-Repository Analysis cards; empty when global/deliverables is absent."""
     global_deliverables_dir = Path("global/deliverables")
-    if global_deliverables_dir.exists():
-        md_files = sorted(global_deliverables_dir.rglob("*.md"))
-        if md_files:
-            cards_html = ""
-            for md in md_files:
-                display = md.stem.replace("-", " ").replace("_", " ").title()
-                rel = f"global/{md.relative_to(global_deliverables_dir)}"
-                cards_html += f'<a href="md-viewer.html?file={rel}" class="cross-card"><span class="cross-name">{display}</span><span class="cross-path">{rel}</span></a>\n'
-            cross_repo_section = f"""<div class="section-wrap">
+    if not global_deliverables_dir.exists():
+        return ""
+    md_files = sorted(global_deliverables_dir.rglob("*.md"))
+    if not md_files:
+        return ""
+    cards_html = ""
+    for md in md_files:
+        display = md.stem.replace("-", " ").replace("_", " ").title()
+        rel = f"global/{md.relative_to(global_deliverables_dir)}"
+        cards_html += f'<a href="md-viewer.html?file={rel}" class="cross-card"><span class="cross-name">{display}</span><span class="cross-path">{rel}</span></a>\n'
+    return f"""<div class="section-wrap">
   <h3 class="section-heading">Cross-Repository Analysis ({len(md_files)})</h3>
   <div class="cross-grid">{cards_html}</div>
 </div>"""
 
-    # ── Global viz cards ──
-    global_viz_section = ""
-    if api_repos:
-        global_viz_section = """
+
+_GLOBAL_VIZ_SECTION = """
 <div class="section-wrap">
   <div class="global-viz-row">
     <a href="dashboard.html" class="global-viz-card">
@@ -479,334 +480,292 @@ def generate_master_dashboard(
   </div>
 </div>"""
 
-    html = f"""<!DOCTYPE html>
-<html lang="en" data-theme="editorial">
-<head>
-{
-        head_bundle(
-            title="Dev-Archaeology",
-            description=f"Forensic analysis of development history across {total_repos} repositories",
-            include_charts=True,
-        )
-    }
-<style>
-*,*::before,*::after{{box-sizing:border-box;margin:0;padding:0}}
-html{{scroll-behavior:smooth;-webkit-font-smoothing:antialiased}}
-body{{background:var(--bg);color:var(--text);font-family:var(--font-body);line-height:1.65;min-height:100vh}}
+
+def generate_master_dashboard(
+    projects: list[dict[str, Any]],
+    api_section_html: str = "",
+    api_repos: list[dict[str, Any]] | None = None,
+) -> str:
+    """Generate the master dashboard HTML."""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    api_repos = api_repos or []
+
+    agg = _master_agg(projects, api_repos)
+    api_commits = agg["api_commits"]
+    if api_repos:
+        print(f"  API repos: {len(api_repos)} repos, {api_commits:,} commits")
+    else:
+        print("  WARNING: No API repos loaded")
+
+    # Sort projects by commit count (descending) — richest first
+    projects_sorted = sorted(projects, key=_proj_commits, reverse=True)
+    featured = projects_sorted[0] if projects_sorted else None
+    rest_projects = projects_sorted[1:] if len(projects_sorted) > 1 else []
+
+    series = _master_chart_series(projects, api_repos, projects_sorted)
+    return _master_dashboard_html(
+        now=now,
+        agg=agg,
+        featured_html=_featured_card(featured) if featured else "",
+        rest_projects=rest_projects,
+        project_cards="".join(_project_card(p) for p in rest_projects),
+        cross_repo_section=_cross_repo_section(),
+        global_viz_section=_GLOBAL_VIZ_SECTION if api_repos else "",
+        api_section=_api_section(
+            api_repos, agg["api_commits"], agg["n_networks"], api_section_html
+        ),
+        chart_js=_master_chart_js(**series),
+    )
+
+
+_MASTER_DASHBOARD_CSS = """\
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth;-webkit-font-smoothing:antialiased}
+body{background:var(--bg);color:var(--text);font-family:var(--font-body);line-height:1.65;min-height:100vh}
 
 /* ── Nav ── */
-.site-nav{{position:sticky;top:0;z-index:100;background:var(--surface);border-bottom:1px solid var(--border);padding:0 24px;display:flex;align-items:center;gap:12px;height:52px;font-family:var(--font-display);backdrop-filter:blur(12px)}}
-.site-nav .nav-brand{{font-weight:700;font-size:16px;color:var(--text);letter-spacing:-.02em}}
-.site-nav .nav-subtitle{{font-size:13px;color:var(--text3);margin-left:4px}}
-.site-nav .nav-meta{{margin-left:auto;font-size:12px;color:var(--text3);font-family:var(--font-mono)}}
+.site-nav{position:sticky;top:0;z-index:100;background:var(--surface);border-bottom:1px solid var(--border);padding:0 24px;display:flex;align-items:center;gap:12px;height:52px;font-family:var(--font-display);backdrop-filter:blur(12px)}
+.site-nav .nav-brand{font-weight:700;font-size:16px;color:var(--text);letter-spacing:-.02em}
+.site-nav .nav-subtitle{font-size:13px;color:var(--text3);margin-left:4px}
+.site-nav .nav-meta{margin-left:auto;font-size:12px;color:var(--text3);font-family:var(--font-mono)}
 
 /* ── Hero ── */
-.hero{{padding:40px 24px 24px;max-width:1200px;margin:0 auto;text-align:center}}
-.hero h1{{font-family:var(--font-display);font-size:clamp(24px,4vw,36px);font-weight:700;letter-spacing:-.03em;color:var(--text);margin-bottom:4px}}
-.hero p{{font-size:15px;color:var(--text2);margin-bottom:20px}}
-.hero-stats{{display:flex;justify-content:center;gap:32px}}
-.hero-stat{{text-align:center}}
-.hero-stat .value{{display:block;font-family:var(--font-display);font-size:28px;font-weight:700;color:var(--accent)}}
-.hero-stat .label{{font-size:12px;color:var(--text3);text-transform:uppercase;letter-spacing:.05em}}
+.hero{padding:40px 24px 24px;max-width:1200px;margin:0 auto;text-align:center}
+.hero h1{font-family:var(--font-display);font-size:clamp(24px,4vw,36px);font-weight:700;letter-spacing:-.03em;color:var(--text);margin-bottom:4px}
+.hero p{font-size:15px;color:var(--text2);margin-bottom:20px}
+.hero-stats{display:flex;justify-content:center;gap:32px}
+.hero-stat{text-align:center}
+.hero-stat .value{display:block;font-family:var(--font-display);font-size:28px;font-weight:700;color:var(--accent)}
+.hero-stat .label{font-size:12px;color:var(--text3);text-transform:uppercase;letter-spacing:.05em}
 
 /* ── Section wrapper ── */
-.section-wrap{{max-width:1200px;margin:0 auto;padding:0 24px 32px}}
+.section-wrap{max-width:1200px;margin:0 auto;padding:0 24px 32px}
 
 /* ── Featured project ── */
-.featured-card{{
+.featured-card{
   display:grid;grid-template-columns:1fr auto;gap:24px;
   background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);
   padding:28px 32px;text-decoration:none;color:var(--text);
   transition:border-color .2s,box-shadow .2s;
-}}
-.featured-card:hover{{border-color:var(--border-hover);box-shadow:0 4px 24px rgba(0,0,0,.3)}}
-.featured-badge{{font-size:11px;font-weight:600;color:var(--accent);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px}}
-.featured-title{{font-family:var(--font-display);font-size:clamp(24px,4vw,32px);font-weight:700;letter-spacing:-.02em;margin-bottom:4px}}
-.featured-desc{{font-size:14px;color:var(--text2);margin-bottom:16px;max-width:500px}}
-.featured-stats{{display:flex;gap:20px}}
-.fstat{{display:flex;flex-direction:column}}
-.fstat-val{{font-family:var(--font-display);font-size:22px;font-weight:600;color:var(--text)}}
-.fstat-lbl{{font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:.04em}}
-.featured-links{{display:flex;flex-direction:column;gap:6px;justify-content:center}}
-.fviz-link{{
+}
+.featured-card:hover{border-color:var(--border-hover);box-shadow:0 4px 24px rgba(0,0,0,.3)}
+.featured-badge{font-size:11px;font-weight:600;color:var(--accent);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px}
+.featured-title{font-family:var(--font-display);font-size:clamp(24px,4vw,32px);font-weight:700;letter-spacing:-.02em;margin-bottom:4px}
+.featured-desc{font-size:14px;color:var(--text2);margin-bottom:16px;max-width:500px}
+.featured-stats{display:flex;gap:20px}
+.fstat{display:flex;flex-direction:column}
+.fstat-val{font-family:var(--font-display);font-size:22px;font-weight:600;color:var(--text)}
+.fstat-lbl{font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:.04em}
+.featured-links{display:flex;flex-direction:column;gap:6px;justify-content:center}
+.fviz-link{
   font-size:12px;font-weight:500;color:var(--text2);
   background:var(--surface2);padding:8px 14px;border-radius:var(--radius-sm);
   text-decoration:none;transition:color .15s,background .15s;white-space:nowrap;
-}}
-.fviz-link:hover{{color:var(--text);background:var(--surface3)}}
+}
+.fviz-link:hover{color:var(--text);background:var(--surface3)}
 
 /* ── Section headings ── */
-.section-heading{{
+.section-heading{
   font-family:var(--font-display);font-size:16px;font-weight:600;
   color:var(--text2);margin-bottom:16px;padding-top:8px;
-}}
+}
 
 /* ── Project Grid ── */
-.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}
 
-.project-card{{
+.project-card{
   background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);
   padding:20px;text-decoration:none;color:var(--text);
   transition:border-color .2s,box-shadow .2s,transform .2s;
   display:flex;flex-direction:column;gap:12px;
-}}
-.project-card:hover{{
+}
+.project-card:hover{
   border-color:var(--border-hover);
   box-shadow:0 4px 24px rgba(0,0,0,.3);
   transform:translateY(-2px);
-}}
+}
 
-.card-header{{display:flex;align-items:center;justify-content:space-between}}
-.card-title{{font-family:var(--font-display);font-size:16px;font-weight:600;letter-spacing:-.01em}}
-.card-badge{{
+.card-header{display:flex;align-items:center;justify-content:space-between}
+.card-title{font-family:var(--font-display);font-size:16px;font-weight:600;letter-spacing:-.01em}
+.card-badge{
   font-size:10px;font-weight:500;color:var(--text3);
   background:var(--surface2);padding:2px 8px;border-radius:20px;
   font-family:var(--font-mono);
-}}
+}
 
-.card-stats{{display:flex;gap:16px}}
-.stat{{display:flex;flex-direction:column}}
-.stat-value{{font-family:var(--font-display);font-size:18px;font-weight:600;color:var(--text)}}
-.stat-label{{font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:.04em}}
+.card-stats{display:flex;gap:16px}
+.stat{display:flex;flex-direction:column}
+.stat-value{font-family:var(--font-display);font-size:18px;font-weight:600;color:var(--text)}
+.stat-label{font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:.04em}
 
-.card-links{{display:flex;gap:4px;flex-wrap:wrap}}
-.viz-link{{
+.card-links{display:flex;gap:4px;flex-wrap:wrap}
+.viz-link{
   font-size:11px;font-weight:500;color:var(--text2);
   background:var(--surface2);padding:4px 10px;border-radius:var(--radius-sm);
   text-decoration:none;transition:color .15s,background .15s;
-}}
-.viz-link:hover{{color:var(--text);background:var(--surface3)}}
+}
+.viz-link:hover{color:var(--text);background:var(--surface3)}
 
 /* ── Category pills ── */
-.cat-pills{{display:flex;gap:4px;flex-wrap:wrap;margin-top:8px}}
-.cat-pill{{font-size:10px;font-weight:500;padding:2px 8px;border-radius:12px;font-family:var(--font-mono);white-space:nowrap}}
+.cat-pills{display:flex;gap:4px;flex-wrap:wrap;margin-top:8px}
+.cat-pill{font-size:10px;font-weight:500;padding:2px 8px;border-radius:12px;font-family:var(--font-mono);white-space:nowrap}
 
 /* ── Cross-repo cards ── */
-.cross-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}}
-.cross-card{{display:flex;flex-direction:column;gap:2px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-md);padding:12px 14px;text-decoration:none;color:var(--text);transition:border-color .2s}}
-.cross-card:hover{{border-color:var(--border-hover)}}
-.cross-name{{font-family:var(--font-display);font-size:13px;font-weight:600}}
-.cross-path{{font-size:10px;color:var(--text3);font-family:var(--font-mono)}}
+.cross-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
+.cross-card{display:flex;flex-direction:column;gap:2px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-md);padding:12px 14px;text-decoration:none;color:var(--text);transition:border-color .2s}
+.cross-card:hover{border-color:var(--border-hover)}
+.cross-name{font-family:var(--font-display);font-size:13px;font-weight:600}
+.cross-path{font-size:10px;color:var(--text3);font-family:var(--font-mono)}
 
 /* ── Deliverable sections (project index) ── */
-.cat-section{{margin-bottom:28px}}
-.cat-heading{{font-family:var(--font-display);font-size:16px;font-weight:600;color:var(--text2);margin-bottom:12px;display:flex;align-items:center;gap:8px}}
-.cat-icon{{font-size:18px}}
-.cat-count{{font-size:11px;font-weight:500;color:var(--text3);background:var(--surface2);padding:2px 8px;border-radius:12px;font-family:var(--font-mono)}}
-.deliv-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}}
-.deliv-file{{display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 14px;text-decoration:none;color:var(--text);transition:border-color .15s,transform .15s}}
-.deliv-file:hover{{border-color:var(--border-hover);transform:translateX(2px)}}
-.deliv-icon{{font-size:16px;flex-shrink:0}}
-.deliv-name{{flex:1;font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
-.deliv-ext{{font-size:10px;font-weight:600;font-family:var(--font-mono);flex-shrink:0}}
+.cat-section{margin-bottom:28px}
+.cat-heading{font-family:var(--font-display);font-size:16px;font-weight:600;color:var(--text2);margin-bottom:12px;display:flex;align-items:center;gap:8px}
+.cat-icon{font-size:18px}
+.cat-count{font-size:11px;font-weight:500;color:var(--text3);background:var(--surface2);padding:2px 8px;border-radius:12px;font-family:var(--font-mono)}
+.deliv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
+.deliv-file{display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 14px;text-decoration:none;color:var(--text);transition:border-color .15s,transform .15s}
+.deliv-file:hover{border-color:var(--border-hover);transform:translateX(2px)}
+.deliv-icon{font-size:16px;flex-shrink:0}
+.deliv-name{flex:1;font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.deliv-ext{font-size:10px;font-weight:600;font-family:var(--font-mono);flex-shrink:0}
 
 /* ── Global viz cards ── */
-.global-viz-row{{display:grid;grid-template-columns:1fr 1fr;gap:16px}}
-.global-viz-card{{
+.global-viz-row{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.global-viz-card{
   display:flex;align-items:center;gap:14px;
   background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);
   padding:18px 20px;text-decoration:none;color:var(--text);
   transition:border-color .2s,transform .2s;
-}}
-.global-viz-card:hover{{border-color:var(--border-hover);transform:translateY(-2px)}}
-.gv-icon{{font-size:28px;flex-shrink:0}}
-.gv-info strong{{font-family:var(--font-display);font-size:14px;display:block;margin-bottom:2px}}
-.gv-desc{{font-size:12px;color:var(--text3);display:block}}
+}
+.global-viz-card:hover{border-color:var(--border-hover);transform:translateY(-2px)}
+.gv-icon{font-size:28px;flex-shrink:0}
+.gv-info strong{font-family:var(--font-display);font-size:14px;display:block;margin-bottom:2px}
+.gv-desc{font-size:12px;color:var(--text3);display:block}
 
 /* ── Collapsible ── */
-.collapsible-header{{
+.collapsible-header{
   cursor:pointer;user-select:none;display:flex;align-items:baseline;gap:12px;
   font-family:var(--font-display);font-size:18px;font-weight:600;color:var(--text);
   padding:20px 0 12px;
-}}
-.collapsible-header::before{{
+}
+.collapsible-header::before{
   content:'▾';display:inline-block;transition:transform .2s;font-size:14px;color:var(--text3);
-}}
-.collapsible-header.collapsed::before{{transform:rotate(-90deg)}}
-.api-summary{{
+}
+.collapsible-header.collapsed::before{transform:rotate(-90deg)}
+.api-summary{
   font-size:12px;font-weight:400;color:var(--text3);font-family:var(--font-mono);margin-left:4px;
-}}
-.collapsible-body{{
+}
+.collapsible-body{
   overflow:hidden;transition:max-height .3s ease-out;
-}}
-.collapsible-body.collapsed{{max-height:0}}
+}
+.collapsible-body.collapsed{max-height:0}
 
 /* ── Filter buttons ── */
-.filter-bar{{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px}}
-.filter-btn{{
+.filter-bar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px}
+.filter-btn{
   font-size:11px;font-weight:500;color:var(--text3);
   background:var(--surface2);padding:4px 12px;border-radius:20px;
   border:1px solid var(--border);cursor:pointer;transition:all .15s;
   font-family:var(--font-body);
-}}
-.filter-btn:hover,.filter-btn.active{{color:var(--text);background:var(--surface3);border-color:var(--border-hover)}}
+}
+.filter-btn:hover,.filter-btn.active{color:var(--text);background:var(--surface3);border-color:var(--border-hover)}
 
 /* ── API repos ── */
-.api-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px}}
-.api-card{{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-md);padding:12px 14px;transition:border-color .2s}}
-.api-card:hover{{border-color:var(--border-hover)}}
-.api-header{{display:flex;align-items:center;justify-content:space-between;gap:8px}}
-.api-name{{font-family:var(--font-display);font-size:13px;font-weight:600;color:var(--text);text-decoration:none;letter-spacing:-.01em}}
-.api-name:hover{{text-decoration:underline}}
-.api-badge{{font-size:10px;font-weight:500;color:var(--text3);background:var(--surface2);padding:2px 8px;border-radius:20px;font-family:var(--font-mono);white-space:nowrap}}
-.api-meta{{font-size:11px;color:var(--text3);margin-top:3px;font-family:var(--font-mono)}}
-.api-desc{{font-size:12px;color:var(--text2);margin-top:4px;line-height:1.4}}
-.owner-section{{margin-bottom:24px}}
-.owner-title{{font-family:var(--font-display);font-size:14px;font-weight:600;color:var(--text2);margin-bottom:10px;display:flex;align-items:center;gap:10px}}
-.owner-count{{font-size:11px;font-weight:400;color:var(--text3);font-family:var(--font-mono)}}
+.api-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px}
+.api-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-md);padding:12px 14px;transition:border-color .2s}
+.api-card:hover{border-color:var(--border-hover)}
+.api-header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.api-name{font-family:var(--font-display);font-size:13px;font-weight:600;color:var(--text);text-decoration:none;letter-spacing:-.01em}
+.api-name:hover{text-decoration:underline}
+.api-badge{font-size:10px;font-weight:500;color:var(--text3);background:var(--surface2);padding:2px 8px;border-radius:20px;font-family:var(--font-mono);white-space:nowrap}
+.api-meta{font-size:11px;color:var(--text3);margin-top:3px;font-family:var(--font-mono)}
+.api-desc{font-size:12px;color:var(--text2);margin-top:4px;line-height:1.4}
+.owner-section{margin-bottom:24px}
+.owner-title{font-family:var(--font-display);font-size:14px;font-weight:600;color:var(--text2);margin-bottom:10px;display:flex;align-items:center;gap:10px}
+.owner-count{font-size:11px;font-weight:400;color:var(--text3);font-family:var(--font-mono)}
 
 /* ── Footer ── */
-.footer{{text-align:center;padding:24px;color:var(--text3);font-size:12px;font-family:var(--font-mono);border-top:1px solid var(--border)}}
+.footer{text-align:center;padding:24px;color:var(--text3);font-size:12px;font-family:var(--font-mono);border-top:1px solid var(--border)}
 
 /* ── Category pills ── */
-.cat-pills{{display:flex;gap:4px;flex-wrap:wrap;margin-top:8px}}
-.cat-pill{{font-size:10px;font-weight:500;padding:2px 8px;border-radius:12px;font-family:var(--font-mono);white-space:nowrap}}
+.cat-pills{display:flex;gap:4px;flex-wrap:wrap;margin-top:8px}
+.cat-pill{font-size:10px;font-weight:500;padding:2px 8px;border-radius:12px;font-family:var(--font-mono);white-space:nowrap}
 
 /* ── Cross-repo analysis ── */
-.cross-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}}
-.cross-card{{display:flex;flex-direction:column;gap:2px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-md);padding:12px 14px;text-decoration:none;color:var(--text);transition:border-color .2s}}
-.cross-card:hover{{border-color:var(--border-hover)}}
-.cross-name{{font-family:var(--font-display);font-size:13px;font-weight:600}}
-.cross-path{{font-size:10px;color:var(--text3);font-family:var(--font-mono)}}
+.cross-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
+.cross-card{display:flex;flex-direction:column;gap:2px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-md);padding:12px 14px;text-decoration:none;color:var(--text);transition:border-color .2s}
+.cross-card:hover{border-color:var(--border-hover)}
+.cross-name{font-family:var(--font-display);font-size:13px;font-weight:600}
+.cross-path{font-size:10px;color:var(--text3);font-family:var(--font-mono)}
 
 /* ── Homepage Visualizations ── */
-.homepage-viz-section{{max-width:1200px;margin:0 auto;padding:0 24px 28px}}
-.homepage-viz-grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:16px}}
-.homepage-viz-card{{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);overflow:hidden;transition:border-color .2s}}
-.homepage-viz-card:hover{{border-color:var(--border-hover)}}
-.hviz-head{{padding:14px 18px 0;font-family:var(--font-display);font-size:13px;font-weight:600;color:var(--text2);display:flex;align-items:center;gap:8px}}
-.hviz-head .hviz-icon{{font-size:18px}}
-.hviz-body{{padding:12px 14px 14px;height:280px;position:relative}}
-.hviz-body canvas{{width:100%!important;height:100%!important}}
+.homepage-viz-section{max-width:1200px;margin:0 auto;padding:0 24px 28px}
+.homepage-viz-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:16px}
+.homepage-viz-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);overflow:hidden;transition:border-color .2s}
+.homepage-viz-card:hover{border-color:var(--border-hover)}
+.hviz-head{padding:14px 18px 0;font-family:var(--font-display);font-size:13px;font-weight:600;color:var(--text2);display:flex;align-items:center;gap:8px}
+.hviz-head .hviz-icon{font-size:18px}
+.hviz-body{padding:12px 14px 14px;height:280px;position:relative}
+.hviz-body canvas{width:100%!important;height:100%!important}
 
 /* ── Mobile ── */
-@media(max-width:768px){{
-  .section-wrap{{padding:0 16px 24px}}
-  .hero{{padding:28px 16px 16px}}
-  .hero-stats{{gap:20px}}
-  .hero-stat .value{{font-size:22px}}
-  .site-nav{{padding:0 16px}}
-  .grid{{grid-template-columns:1fr}}
-  .featured-card{{grid-template-columns:1fr;padding:20px 16px}}
-  .featured-links{{flex-direction:row;flex-wrap:wrap}}
-  .global-viz-row{{grid-template-columns:1fr}}
-  .api-grid{{grid-template-columns:1fr}}
-  .homepage-viz-grid{{grid-template-columns:1fr}}
-}}
-</style>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
-</head>
-<body>
+@media(max-width:768px){
+  .section-wrap{padding:0 16px 24px}
+  .hero{padding:28px 16px 16px}
+  .hero-stats{gap:20px}
+  .hero-stat .value{font-size:22px}
+  .site-nav{padding:0 16px}
+  .grid{grid-template-columns:1fr}
+  .featured-card{grid-template-columns:1fr;padding:20px 16px}
+  .featured-links{flex-direction:row;flex-wrap:wrap}
+  .global-viz-row{grid-template-columns:1fr}
+  .api-grid{grid-template-columns:1fr}
+  .homepage-viz-grid{grid-template-columns:1fr}
+}"""
 
-<a class="skip-link" href="#root">Skip to content</a>
-
-<nav class="site-nav">
-  <span class="nav-brand">Dev-Archaeology</span>
-  <span class="nav-subtitle">Forensic Mining Dashboard</span>
-  <span class="nav-meta">{total_repos} repos &middot; updated {now}</span>
-  {THEME_SWITCHER_HTML}
-</nav>
-
-<main id="root">
-<div class="hero">
-  <h1>Development Fossil Record</h1>
-  <p>Forensic archaeology of {total_repos} repositories — {
-        total_commits_fmt
-    } commits mined, analyzed, and visualized</p>
-  <div class="hero-stats">
-    <div class="hero-stat"><span class="value">{total_repos_fmt}</span><span class="label">{
-        _pluralize(total_repos, "Repository", "Repositories")
-    }</span></div>
-    <div class="hero-stat"><span class="value">{total_commits_fmt}</span><span class="label">{
-        _pluralize(total_commits, "Commit")
-    }</span></div>
-    <div class="hero-stat"><span class="value">{total_deliverables}</span><span class="label">{
-        _pluralize(total_deliverables, "Deliverable")
-    }</span></div>
-    <div class="hero-stat"><span class="value">{n_networks}</span><span class="label">{
-        _pluralize(n_networks, "Network")
-    }</span></div>
-  </div>
-</div>
-
-<div class="homepage-viz-section">
-  <h3 class="section-heading">Cross-Project Analytics</h3>
-  <div class="homepage-viz-grid">
-    <div class="homepage-viz-card">
-      <div class="hviz-head"><span class="hviz-icon">&#128202;</span>Commit Distribution</div>
-      <div class="hviz-body"><canvas id="chart-repo-commits"></canvas></div>
-    </div>
-    <div class="homepage-viz-card">
-      <div class="hviz-head"><span class="hviz-icon">&#127760;</span>Language Map</div>
-      <div class="hviz-body"><canvas id="chart-languages"></canvas></div>
-    </div>
-    <div class="homepage-viz-card">
-      <div class="hviz-head"><span class="hviz-icon">&#128218;</span>Deliverable Types</div>
-      <div class="hviz-body"><canvas id="chart-deliverables"></canvas></div>
-    </div>
-    <div class="homepage-viz-card">
-      <div class="hviz-head"><span class="hviz-icon">&#128197;</span>Project Activity</div>
-      <div class="hviz-body"><canvas id="chart-activity"></canvas></div>
-    </div>
-  </div>
-</div>
-
-{featured_html}
-
-{
-        f'''<div class="section-wrap">
-  <h3 class="section-heading">Analyzed Projects ({len(rest_projects)})</h3>
-  <div class="grid">
-  {project_cards}
-  </div>
-</div>'''
-        if rest_projects
-        else ""
-    }
-
-{cross_repo_section}
-
-{global_viz_section}
-
-{api_section}
-
-</main>
-
-<div class="footer">
-  Generated by devarch dev-archaeology &middot;middot; {now}
-</div>
-
-{body_end_bundle()}
-
-<script>
+_MASTER_DASHBOARD_STATIC_JS = """\
 // Collapsible toggle
-document.querySelectorAll('.collapsible-header').forEach(function(h) {{
-  h.addEventListener('click', function() {{
+document.querySelectorAll('.collapsible-header').forEach(function(h) {
+  h.addEventListener('click', function() {
     h.classList.toggle('collapsed');
     var body = h.nextElementSibling;
     if (body) body.classList.toggle('collapsed');
-  }});
-}});
+  });
+});
 // Filter buttons
-document.querySelectorAll('.filter-bar').forEach(function(bar) {{
-  bar.querySelectorAll('.filter-btn').forEach(function(btn) {{
-    btn.addEventListener('click', function() {{
-      bar.querySelectorAll('.filter-btn').forEach(function(b) {{ b.classList.remove('active'); }});
+document.querySelectorAll('.filter-bar').forEach(function(bar) {
+  bar.querySelectorAll('.filter-btn').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      bar.querySelectorAll('.filter-btn').forEach(function(b) { b.classList.remove('active'); });
       btn.classList.add('active');
       var filter = btn.dataset.filter;
-      document.querySelectorAll('.api-card').forEach(function(card) {{
+      document.querySelectorAll('.api-card').forEach(function(card) {
         card.style.display = (filter === 'all' || card.dataset.owner === filter) ? '' : 'none';
-      }});
-      document.querySelectorAll('.owner-section').forEach(function(sec) {{
-        if (filter === 'all') {{ sec.style.display = ''; return; }}
+      });
+      document.querySelectorAll('.owner-section').forEach(function(sec) {
+        if (filter === 'all') { sec.style.display = ''; return; }
         sec.style.display = sec.dataset.owner === filter ? '' : 'none';
-      }});
-    }});
-  }});
-}});
-</script>
+      });
+    });
+  });
+});"""
 
-<script>
+
+def _master_chart_js(
+    chart_repo_labels: str,
+    chart_repo_commits: str,
+    chart_lang_labels: str,
+    chart_lang_counts: str,
+    chart_cat_labels: str,
+    chart_cat_counts: str,
+    chart_cat_colors: str,
+    chart_proj_names: str,
+    chart_proj_days_json: str,
+    chart_proj_eras_json: str,
+) -> str:
+    """Chart.js series for the four cross-project charts (commits, languages,
+    deliverable types, project activity)."""
+    return f"""<script>
 // Cross-project charts
 document.addEventListener('DOMContentLoaded', function() {{
   var colors = getThemeColors();
@@ -862,10 +821,135 @@ document.addEventListener('DOMContentLoaded', function() {{
   }}, options:{{ scales:{{ y:{{beginAtZero:true,grid:{{color:colors.border}}}}, x:{{grid:{{display:false}}}} }},
     plugins:{{ legend:{{display:true, labels:{{boxWidth:10,padding:8}}}} }} }} }});
 }});
+</script>"""
+
+
+def _master_hero(agg: dict[str, Any]) -> str:
+    """Hero counters and the four cross-project chart cards."""
+    total_repos, total_commits = agg["total_repos"], agg["total_commits"]
+    total_repos_fmt, total_commits_fmt = agg["total_repos_fmt"], agg["total_commits_fmt"]
+    total_deliverables, n_networks = agg["total_deliverables"], agg["n_networks"]
+    return f"""<div class="hero">
+  <h1>Development Fossil Record</h1>
+  <p>Forensic archaeology of {total_repos} repositories — {
+        total_commits_fmt
+    } commits mined, analyzed, and visualized</p>
+  <div class="hero-stats">
+    <div class="hero-stat"><span class="value">{total_repos_fmt}</span><span class="label">{
+        _pluralize(total_repos, "Repository", "Repositories")
+    }</span></div>
+    <div class="hero-stat"><span class="value">{total_commits_fmt}</span><span class="label">{
+        _pluralize(total_commits, "Commit")
+    }</span></div>
+    <div class="hero-stat"><span class="value">{total_deliverables}</span><span class="label">{
+        _pluralize(total_deliverables, "Deliverable")
+    }</span></div>
+    <div class="hero-stat"><span class="value">{n_networks}</span><span class="label">{
+        _pluralize(n_networks, "Network")
+    }</span></div>
+  </div>
+</div>
+
+<div class="homepage-viz-section">
+  <h3 class="section-heading">Cross-Project Analytics</h3>
+  <div class="homepage-viz-grid">
+    <div class="homepage-viz-card">
+      <div class="hviz-head"><span class="hviz-icon">&#128202;</span>Commit Distribution</div>
+      <div class="hviz-body"><canvas id="chart-repo-commits"></canvas></div>
+    </div>
+    <div class="homepage-viz-card">
+      <div class="hviz-head"><span class="hviz-icon">&#127760;</span>Language Map</div>
+      <div class="hviz-body"><canvas id="chart-languages"></canvas></div>
+    </div>
+    <div class="homepage-viz-card">
+      <div class="hviz-head"><span class="hviz-icon">&#128218;</span>Deliverable Types</div>
+      <div class="hviz-body"><canvas id="chart-deliverables"></canvas></div>
+    </div>
+    <div class="homepage-viz-card">
+      <div class="hviz-head"><span class="hviz-icon">&#128197;</span>Project Activity</div>
+      <div class="hviz-body"><canvas id="chart-activity"></canvas></div>
+    </div>
+  </div>
+</div>"""
+
+
+def _master_dashboard_html(
+    now: str,
+    agg: dict[str, Any],
+    featured_html: str,
+    rest_projects: list[dict[str, Any]],
+    project_cards: str,
+    cross_repo_section: str,
+    global_viz_section: str,
+    api_section: str,
+    chart_js: str,
+) -> str:
+    """The page shell: head, hero, chart cards, sections, scripts."""
+    total_repos = agg["total_repos"]
+    hero = _master_hero(agg)
+    return f"""<!DOCTYPE html>
+<html lang="en" data-theme="editorial">
+<head>
+{
+        head_bundle(
+            title="Dev-Archaeology",
+            description=f"Forensic analysis of development history across {total_repos} repositories",
+            include_charts=True,
+        )
+    }
+<style>
+{_MASTER_DASHBOARD_CSS}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+</head>
+<body>
+
+<a class="skip-link" href="#root">Skip to content</a>
+
+<nav class="site-nav">
+  <span class="nav-brand">Dev-Archaeology</span>
+  <span class="nav-subtitle">Forensic Mining Dashboard</span>
+  <span class="nav-meta">{total_repos} repos &middot; updated {now}</span>
+  {THEME_SWITCHER_HTML}
+</nav>
+
+<main id="root">
+{hero}
+
+{featured_html}
+
+{
+        f'''<div class="section-wrap">
+  <h3 class="section-heading">Analyzed Projects ({len(rest_projects)})</h3>
+  <div class="grid">
+  {project_cards}
+  </div>
+</div>'''
+        if rest_projects
+        else ""
+    }
+
+{cross_repo_section}
+
+{global_viz_section}
+
+{api_section}
+
+</main>
+
+<div class="footer">
+  Generated by devarch dev-archaeology &middot;middot; {now}
+</div>
+
+{body_end_bundle()}
+
+<script>
+{_MASTER_DASHBOARD_STATIC_JS}
 </script>
+
+{chart_js}
 </body>
 </html>"""
-    return html
 
 
 # ── Opportunity Visualization Constants ──
