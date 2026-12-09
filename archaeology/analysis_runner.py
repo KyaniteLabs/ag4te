@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .classifiers.work_kind import is_merge, word_pattern
+from .errors import retry_message, shell_arg
 from .utils import _load_json, atomic_write
 
 
@@ -47,7 +48,12 @@ class AnalysisRunner:
     def _query_db(self, query: str, params: tuple = ()) -> list[dict]:
         """Execute SQL query against archaeology database."""
         if not self.db_path.exists():
-            raise ValueError("Analysis database missing; run build-db first")
+            raise ValueError(
+                retry_message(
+                    "Analysis database missing; run build-db first",
+                    f"devarch build-db {shell_arg(self.project_name)} && devarch analyze {shell_arg(self.project_name)}",
+                )
+            )
         conn = sqlite3.connect(str(self.db_path), timeout=30)
         conn.row_factory = sqlite3.Row
         try:
@@ -593,7 +599,12 @@ class AnalysisRunner:
         target = vectors or self.VECTORS
         unknown = [vector for vector in target if vector not in runners]
         if unknown:
-            raise ValueError(f"Unknown analysis vector(s): {', '.join(unknown)}")
+            raise ValueError(
+                retry_message(
+                    f"Unknown analysis vector(s): {', '.join(unknown)}",
+                    f"devarch analyze {shell_arg(self.project_name)} --help",
+                )
+            )
         self.deliverables_dir.mkdir(parents=True, exist_ok=True)
         analysis_dir = self.deliverables_dir / "analysis"
         analysis_dir.mkdir(parents=True, exist_ok=True)
@@ -606,7 +617,12 @@ class AnalysisRunner:
                 output_path = analysis_dir / f"analysis-{vector_name}.json"
                 result = runner_func()
                 if snapshot(self.project_dir) != inputs:
-                    raise ValueError("Analysis inputs changed during execution; retry")
+                    raise ValueError(
+                        retry_message(
+                            "Analysis inputs changed during execution",
+                            f"devarch analyze {shell_arg(self.project_name)}",
+                        )
+                    )
                 result["evidence_binding"] = inputs
                 result["methodology"] = {
                     "basis": "commit-message heuristics",

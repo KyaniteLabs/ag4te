@@ -1082,7 +1082,7 @@
       },
       "raised": [
         "ValueError",
-        "Unknown analysis vector(s): no-such-vector"
+        "Unknown analysis vector(s): no-such-vector; retry with `devarch analyze bare --help`"
       ],
       "stdout": "",
       "stderr": ""

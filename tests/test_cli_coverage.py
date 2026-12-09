@@ -340,6 +340,17 @@ def test_benchmark_exits_when_project_has_no_db(tmp_path, monkeypatch):
     runner = CliRunner()
     result = runner.invoke(main, ["benchmark", "no-bench-db"])
     assert result.exit_code != 0
+    assert "Database not found" in result.output
+
+
+def test_benchmark_cli_generates_html(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _make_project(tmp_path, "bench", with_db=True)
+
+    result = CliRunner().invoke(main, ["benchmark", "bench"])
+
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "projects/bench/deliverables/visuals/agent-benchmark.html").is_file()
 
 
 # ── dashboard (was: serve without project) ────────────────────────────────────

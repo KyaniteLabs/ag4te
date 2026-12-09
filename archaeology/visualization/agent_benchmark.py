@@ -247,29 +247,7 @@ def analyze_agent_benchmarks(db_path: str) -> Dict[str, Any]:
     }
 
 
-def generate_benchmark_html(benchmark_data: Dict[str, Any], project_name: str) -> str:
-    """Generate standalone HTML file for agent benchmark visualization.
-
-    Args:
-        benchmark_data: Output from analyze_agent_benchmarks()
-        project_name: Name of the project for title
-
-    Returns:
-        Complete HTML document as string
-    """
-    agents = benchmark_data["agents"]
-    eras = benchmark_data["eras"]
-    meta = benchmark_data["meta"]
-
-    # Prepare data for D3.js
-    agents_json = json.dumps(agents)
-    eras_json = json.dumps(eras)
-
-    title = f"{project_name.upper()} — Agent Performance Benchmark"
-    description = f"AI agent contribution analysis for {project_name.upper()}"
-
-    # Custom CSS for benchmark-specific elements
-    custom_css = """
+_BENCHMARK_CSS = """
 <style>
 /* ── Agent-specific color tokens ── */
 :root, [data-theme="warm"], [data-theme="editorial"], [data-theme="modern"] {
@@ -456,8 +434,11 @@ tr:hover td {
 </style>
 """
 
-    # JavaScript with theme-aware colors
-    js_code = f"""
+
+def _benchmark_chart_js(agents_json: str, eras_json: str) -> str:
+    """D3 charts and the metrics table; the only interpolated values are the
+    two JSON series (agents_json, eras_json)."""
+    return f"""
 <script>
 // Data
 const agents = {agents_json};
@@ -708,22 +689,10 @@ renderMetricsTable();
 </script>
 """
 
-    html_template = f"""<!DOCTYPE html>
-<html lang="en" data-theme="editorial">
-<head>
-{head_bundle(title=title, description=description, include_d3=True)}
-{custom_css}
-</head>
-<body>
-<a href="#main-content" class="skip-link">Skip to content</a>
 
-<nav class="site-nav">
-  <a href="." class="nav-back">&larr; Back</a>
-  <div class="nav-sep"></div>
-  <span class="nav-title">{project_name.upper()} Agent Benchmark</span>
-  <div style="margin-left: auto;">{THEME_SWITCHER_HTML}</div>
-</nav>
-
+def _benchmark_body(project_name: str, meta: Dict[str, Any]) -> str:
+    """The <main> block: title, counters and the chart/metric containers."""
+    return f"""
 <main id="main-content">
 <div class="container">
   <div class="header">
@@ -784,6 +753,49 @@ renderMetricsTable();
   </div>
 </div>
 </main>
+"""
+
+
+def generate_benchmark_html(benchmark_data: Dict[str, Any], project_name: str) -> str:
+    """Generate standalone HTML file for agent benchmark visualization.
+
+    Args:
+        benchmark_data: Output from analyze_agent_benchmarks()
+        project_name: Name of the project for title
+
+    Returns:
+        Complete HTML document as string
+    """
+    meta = benchmark_data["meta"]
+
+    # Prepare data for D3.js
+    agents_json = json.dumps(benchmark_data["agents"])
+    eras_json = json.dumps(benchmark_data["eras"])
+
+    title = f"{project_name.upper()} — Agent Performance Benchmark"
+    description = f"AI agent contribution analysis for {project_name.upper()}"
+
+    custom_css = _BENCHMARK_CSS
+    js_code = _benchmark_chart_js(agents_json, eras_json)
+    body = _benchmark_body(project_name, meta)
+
+    html_template = f"""<!DOCTYPE html>
+<html lang="en" data-theme="editorial">
+<head>
+{head_bundle(title=title, description=description, include_d3=True)}
+{custom_css}
+</head>
+<body>
+<a href="#main-content" class="skip-link">Skip to content</a>
+
+<nav class="site-nav">
+  <a href="." class="nav-back">&larr; Back</a>
+  <div class="nav-sep"></div>
+  <span class="nav-title">{project_name.upper()} Agent Benchmark</span>
+  <div style="margin-left: auto;">{THEME_SWITCHER_HTML}</div>
+</nav>
+
+{body}
 
 {js_code}
 {body_end_bundle()}
@@ -794,34 +806,17 @@ renderMetricsTable();
 
 
 def run_benchmark_analysis(project_dir: str) -> str:
-    """Run complete benchmark analysis and generate HTML.
-
-    Args:
-        project_dir: Path to project directory (e.g., "projects/demo-project")
-
-    Returns:
-        Path to generated HTML file
-    """
+    """Analyze a project database and write its agent benchmark HTML."""
     project_path = Path(project_dir)
     db_path = project_path / "data" / "archaeology.db"
-    deliverables_dir = project_path / "deliverables"
-    visuals_dir = deliverables_dir / "visuals"
+    visuals_dir = project_path / "deliverables" / "visuals"
     output_path = visuals_dir / "agent-benchmark.html"
 
     if not db_path.exists():
         raise FileNotFoundError(f"Database not found: {db_path}")
 
-    # Analyze
     benchmark_data = analyze_agent_benchmarks(str(db_path))
-
-    # Get project name from directory
-    project_name = project_path.name
-
-    # Generate HTML
-    html_content = generate_benchmark_html(benchmark_data, project_name)
-
-    # Write output
+    html_content = generate_benchmark_html(benchmark_data, project_path.name)
     visuals_dir.mkdir(parents=True, exist_ok=True)
     output_path.write_text(html_content, encoding="utf-8")
-
     return str(output_path)

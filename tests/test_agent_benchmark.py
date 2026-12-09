@@ -5,7 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from archaeology.visualization.agent_benchmark import analyze_agent_benchmarks
+from archaeology.visualization.agent_benchmark import (
+    analyze_agent_benchmarks,
+    run_benchmark_analysis,
+)
 
 
 def _write_commits_db(path: Path, rows: list[tuple[str, str, str, str]]) -> None:
@@ -60,3 +63,20 @@ def test_analyzer_returns_explicit_empty_metrics_for_empty_database(tmp_path):
         "total_agents": 0,
         "date_range": "Unknown",
     }
+
+
+def test_run_benchmark_analysis_generates_html(tmp_path):
+    project = tmp_path / "demo"
+    db_path = project / "data" / "archaeology.db"
+    db_path.parent.mkdir(parents=True)
+    _write_commits_db(
+        db_path,
+        [("one", "2026-04-29T01:52:23Z", "Add feature", "codex")],
+    )
+
+    output = Path(run_benchmark_analysis(str(project)))
+
+    assert output == project / "deliverables" / "visuals" / "agent-benchmark.html"
+    html = output.read_text(encoding="utf-8")
+    assert "DEMO — Agent Performance Benchmark" in html
+    assert 'id="metrics-table"' in html

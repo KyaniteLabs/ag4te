@@ -4,19 +4,35 @@ import html
 import json
 from pathlib import Path
 
+from ..errors import retry_message, shell_arg
 from ..utils import atomic_write
 
 
 def render_history(project_root: Path) -> Path:
     data_path = project_root / "deliverables" / "data.json"
     if not data_path.exists():
-        raise ValueError("No measured visualization data; run devarch build-db first")
+        raise ValueError(
+            retry_message(
+                "No measured visualization data; run devarch build-db first",
+                f"devarch build-db {shell_arg(project_root.name)} && devarch visualize {shell_arg(project_root.name)}",
+            )
+        )
     data = json.loads(data_path.read_text(encoding="utf-8"))
     daily = data.get("daily_commits")
     if not isinstance(daily, dict):
-        raise ValueError("Measured daily_commits missing; rebuild with devarch build-db")
+        raise ValueError(
+            retry_message(
+                "Measured daily_commits missing; rebuild with devarch build-db",
+                f"devarch build-db {shell_arg(project_root.name)} && devarch visualize {shell_arg(project_root.name)}",
+            )
+        )
     if sum(daily.values()) != data.get("total_commits"):
-        raise ValueError("Daily activity does not reconcile with total_commits")
+        raise ValueError(
+            retry_message(
+                "Daily activity does not reconcile with total_commits",
+                f"devarch build-db {shell_arg(project_root.name)} && devarch visualize {shell_arg(project_root.name)}",
+            )
+        )
     config = json.loads((project_root / "project.json").read_text(encoding="utf-8"))
     title = html.escape(
         str(config.get("visualization", {}).get("title") or config.get("name") or project_root.name)

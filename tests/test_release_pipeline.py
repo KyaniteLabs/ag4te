@@ -318,7 +318,7 @@ def test_history_validator_rejects_active_content(tmp_path):
     path.write_text(
         "<html><title>x</title><h1>x</h1><table><caption>x</caption></table><script>alert(1)</script></html>"
     )
-    with pytest.raises(ValueError, match="active content"):
+    with pytest.raises(ValueError, match="active content.*retry with `devarch visualize"):
         validate_history(tmp_path)
 
 
