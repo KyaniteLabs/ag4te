@@ -68,6 +68,10 @@ Kinds of work come from commit messages and changed paths. They are keyword heur
 
 A dig records the commit author names and emails of the repository you choose, stores them under `plugin-data/ag4te` on the gateway host, and shows author names on the Desktop page. The dig itself sends nothing anywhere. When an agent calls `ag4te_dig`, the summary it gets back, including the authors, becomes part of that conversation and goes to the model provider Hermes is configured to use. Dig only repositories whose contributor details you are fine handling that way. Delete a dig's folder under `plugin-data/ag4te` to remove it.
 
+## Want it set up for you?
+
+KyaniteLabs installs and configures Hermes Agent setups for a fixed price: <https://kyanitelabs.tech/hermes-setup>
+
 ## License
 
 Apache-2.0 for the plugin code. See [LICENSE](LICENSE).
