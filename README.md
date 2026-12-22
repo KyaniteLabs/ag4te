@@ -10,8 +10,10 @@
 **Git repository archaeology framework.** Mine commit history, detect development signals, run 6 analysis vectors, and generate engineering narrative reports — from any git repository. Mining and analysis run locally on your machine; the generated HTML pages load Chart.js, d3 and Google Fonts from a CDN when you open them.
 
 ```bash
-git clone https://github.com/KyaniteLabs/ag4te.git && cd ag4te && pip install -e .
+hermes plugins install ag4te
 ```
+
+That one line installs AG4TE as a [Hermes](https://github.com/NousResearch/hermes-agent) plugin from the catalog (Hermes `>= 0.21.6`); answer the enable prompt, or run `hermes plugins enable ag4te` afterwards. Want only the `devarch` command line? `pipx install "git+https://github.com/KyaniteLabs/ag4te.git"`, see [Installation](#installation).
 
 DevArch treats your git history as structured data. It extracts commits into a queryable SQLite database, runs heuristic signal detection (gaps, velocity shifts, author changes), executes specialized analysis vectors, and generates interactive HTML visualizations and markdown reports. Built for engineers, researchers, and AI agents that need to understand how a codebase evolved.
 
@@ -19,7 +21,7 @@ DevArch treats your git history as structured data. It extracts commits into a q
 
 ## Hermes Desktop plugin
 
-AG4TE also ships as a [Hermes](https://github.com/NousResearch/hermes-agent) plugin. It runs a dig from Hermes Desktop and draws the result as strata: the repo as a cut agate, a plain-words story of its history, commits per day by kind of work, eras, quiet gaps, signals, weekly rhythm, practice health, and authors split into people, agents and bots. It also adds `/ag4te` and a read-only `ag4te_dig` tool for agents. Install and settings: [plugins/ag4te-hermes](plugins/ag4te-hermes/README.md).
+AG4TE also ships as a [Hermes](https://github.com/NousResearch/hermes-agent) plugin. It runs a dig from Hermes Desktop and draws the result as strata: the repo as a cut agate, a plain-words story of its history, commits per day by kind of work, eras, quiet gaps, signals, weekly rhythm, practice health, and authors split into people, agents and bots. It also adds `/ag4te` and a read-only `ag4te_dig` tool for agents. Install it with `hermes plugins install ag4te` (Hermes `>= 0.21.6`; enable it when the installer asks, or run `hermes plugins enable ag4te`). Install details and settings: [plugins/ag4te-hermes](plugins/ag4te-hermes/README.md).
 
 ## Evidence integrity (0.4.0)
 
@@ -40,17 +42,16 @@ DevArch transforms git history into structured insights through a full-featured 
 
 ## Installation
 
-```bash
-# Clone the repository
-git clone https://github.com/KyaniteLabs/ag4te.git
-cd ag4te
+Install the `devarch` command line with [pipx](https://pipx.pypa.io), straight from the repository (AG4TE is not published on PyPI):
 
-# Install in editable mode
-pip install -e .
+```bash
+pipx install "git+https://github.com/KyaniteLabs/ag4te.git"
 
 # Verify installation
 devarch --help
 ```
+
+To run `devarch` from a checkout instead, see [Build from source](#build-from-source) under Contributing.
 
 ## Quick Start
 
@@ -465,6 +466,19 @@ Treat the README status and release tags as source of truth for maturity. Valida
 ## Contributing
 
 Issues and PRs welcome on [GitHub](https://github.com/KyaniteLabs/ag4te). Keep public docs free of secrets and machine-local paths.
+
+### Build from source
+
+To work on AG4TE itself, clone it and install it in editable mode (the development extras are in [CONTRIBUTING.md](CONTRIBUTING.md)):
+
+```bash
+git clone https://github.com/KyaniteLabs/ag4te.git
+cd ag4te
+pip install -e .
+
+# Verify installation
+devarch --help
+```
 
 ## License
 
