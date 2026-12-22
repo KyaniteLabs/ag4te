@@ -23,19 +23,28 @@ Digs run on your machine. They read only the repository you choose, keep their r
 
 ## Install
 
-AG4TE lives in the `plugins/ag4te-hermes` folder of [KyaniteLabs/ag4te](https://github.com/KyaniteLabs/ag4te). Link it into your Hermes plugins folder and enable it:
+Install AG4TE from the Hermes plugin catalog and enable it:
 
 ```
-git clone https://github.com/KyaniteLabs/ag4te.git
-ln -s "$PWD/ag4te/plugins/ag4te-hermes" "${HERMES_HOME:-$HOME/.hermes}/plugins/ag4te"
+hermes plugins install ag4te
 hermes plugins enable ag4te
 ```
+
+On a terminal the installer asks `Enable 'ag4te' now?` itself, so the second line is for installs that ran without a prompt. The catalog entry pins one reviewed commit of [KyaniteLabs/ag4te](https://github.com/KyaniteLabs/ag4te); to run this folder from a checkout instead, see [Plugin development](#plugin-development).
 
 You also need [`uv`](https://docs.astral.sh/uv/) on the gateway host, because AG4TE runs DevArch with `uvx`. Requires Hermes `>= 0.21.6`. If Hermes Desktop connects to a remote gateway, install AG4TE on the gateway host. Desktop loads the page from there.
 
 Check that AG4TE is on in Desktop **Capabilities -> Plugins**; enabling it there is the one step a person does, then open the AG4TE page.
 
 ## Plugin development
+
+To run the plugin from a checkout of this repository instead of the catalog pin, link the folder into your Hermes plugins folder and enable it:
+
+```
+git clone https://github.com/KyaniteLabs/ag4te.git
+ln -s "$PWD/ag4te/plugins/ag4te-hermes" "${HERMES_HOME:-$HOME/.hermes}/plugins/ag4te"
+hermes plugins enable ag4te
+```
 
 The Desktop file is plain ESM with no build step or separate source bundle. Run the full plugin suite with `python3 -m pytest plugins/ag4te-hermes/tests --tb=short -q`; it includes Node checks for stone layout and pane events, which can also run with `node plugins/ag4te-hermes/tests/pane-events.test.cjs`.
 

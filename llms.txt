@@ -6,7 +6,8 @@
 A Python framework + CLI that mines a repo's git history, runs 6 analysis vectors, detects signals, and generates engineering/learning reports. ICM-aligned. Also ships as a Hermes Desktop plugin (plugins/ag4te-hermes) that draws a repo's history as strata.
 
 ## Install / use
-git clone the repo, then `pip install -e .` (not yet on PyPI).
+- `devarch` command line: `pipx install "git+https://github.com/KyaniteLabs/ag4te.git"`, then `devarch --help` (not published on PyPI).
+- Hermes plugin: `hermes plugins install ag4te`, then `hermes plugins enable ag4te`.
 
 ## Links
 - Repository: https://github.com/KyaniteLabs/ag4te
