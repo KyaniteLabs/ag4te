@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="branding/ag4te-hero.webp" alt="AG4TE — Git repository archaeology framework and Hermes Desktop plugin by KyaniteLabs" width="100%">
+</p>
+
 # AG4TE
 
 **TL;DR:** AG4TE (formerly DevArch Framework; the command is still `devarch` and the package `devarch-framework`) — local git repository archaeology: mine commit history into SQLite, detect development signals, run analysis vectors, and generate reports. Best for engineers, researchers, and AI agents who need to understand how a codebase evolved.
