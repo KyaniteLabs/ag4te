@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 PKG = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("ag4te_f27_under_test", PKG / "__init__.py")
+spec = importlib.util.spec_from_file_location("ag4te_f27_under_test", PKG / "core.py")
 ag = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ag)
 
@@ -33,40 +33,36 @@ def big_dig():
 def setup(monkeypatch):
     monkeypatch.setattr(ag, "load_dig", lambda project, settings=None: big_dig())
     monkeypatch.setattr(ag, "validate_project", lambda p: p)
-    monkeypatch.setattr(ag, "_on_gateway", lambda: False)
 
 
 def test_default_reply_is_the_brief_and_small(monkeypatch):
     setup(monkeypatch)
-    out = ag._tool({"project": "demo"})
+    out = ag.dig_tool({"project": "demo"}, chat=False)
     d = json.loads(out)
     assert set(d) - {"notice"} == {"summary"} and "900 commits" in d["summary"]
     assert len(out) < 1500
-    assert out == ag._tool({"project": "demo", "detail": "brief"})
+    assert out == ag.dig_tool({"project": "demo", "detail": "brief"}, chat=False)
 
 
 def test_full_detail_is_opt_in_and_unchanged(monkeypatch):
     setup(monkeypatch)
-    full = json.loads(ag._tool({"project": "demo", "detail": "full"}))
+    full = json.loads(ag.dig_tool({"project": "demo", "detail": "full"}, chat=False))
     assert {"summary", "authors", "eras", "signals", "gaps", "commit_count"} <= set(full)
-    assert len(ag._tool({"project": "demo", "detail": "full"})) > 10 * len(
-        ag._tool({"project": "demo"})
+    assert len(ag.dig_tool({"project": "demo", "detail": "full"}, chat=False)) > 10 * len(
+        ag.dig_tool({"project": "demo"}, chat=False)
     )
 
 
 def test_unknown_detail_is_an_error(monkeypatch):
     setup(monkeypatch)
-    assert "detail" in json.loads(ag._tool({"project": "demo", "detail": "everything"}))["error"]
+    assert (
+        "detail"
+        in json.loads(ag.dig_tool({"project": "demo", "detail": "everything"}, chat=False))["error"]
+    )
 
 
 def test_gateway_stays_summary_only_even_for_full(monkeypatch):
     setup(monkeypatch)
-    monkeypatch.setattr(ag, "_on_gateway", lambda: True)
-    assert set(json.loads(ag._tool({"project": "demo", "detail": "full"}))) - {"notice"} == {
-        "summary"
-    }
-
-
-def test_schema_declares_detail():
-    props = ag.TOOL_SCHEMA["parameters"]["properties"]
-    assert props["detail"]["enum"] == ["brief", "full"]
+    assert set(json.loads(ag.dig_tool({"project": "demo", "detail": "full"}, chat=True))) - {
+        "notice"
+    } == {"summary"}

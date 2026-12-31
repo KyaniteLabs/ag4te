@@ -17,7 +17,7 @@ HERMES_SOURCE = Path(os.environ.get("AG4TE_HERMES_SOURCE") or "/nonexistent-herm
 
 
 def load_plugin(name="ag4te_round3_test"):
-    spec = importlib.util.spec_from_file_location(name, PKG / "__init__.py")
+    spec = importlib.util.spec_from_file_location(name, PKG / "core.py")
     mod = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod
     spec.loader.exec_module(mod)
@@ -34,7 +34,7 @@ def load_api():
 
 
 def clear_plugin_modules(monkeypatch):
-    target = (PKG / "__init__.py").resolve()
+    target = (PKG / "core.py").resolve()
     for name, mod in tuple(sys.modules.items()):
         filename = getattr(mod, "__file__", None)
         if filename:
@@ -48,9 +48,7 @@ def clear_plugin_modules(monkeypatch):
 def test_same_host_lease_age_backstop_and_unlock(tmp_path):
     ag = load_plugin()
     ag._boot_id = lambda: "current-boot"
-    ag._ctx = SimpleNamespace(
-        get_config=lambda key, default=None: str(tmp_path) if key == "data_dir" else default
-    )
+    ag.bind(SimpleNamespace(settings={"data_dir": str(tmp_path)}))
     settings = {"data_dir": str(tmp_path)}
     lease = ag._lease_path(settings)
     lease.parent.mkdir(parents=True, exist_ok=True)
@@ -94,7 +92,7 @@ def test_same_host_lease_age_backstop_and_unlock(tmp_path):
     )
     assert ag.read_lease(settings) is None
     assert "unlock" in ag.USAGE
-    assert "stale" in ag._slash("unlock")
+    assert "stale" in ag.slash("unlock", chat=False)
     assert not lease.exists()
 
 
@@ -132,9 +130,7 @@ def test_verified_live_same_host_lease_survives_clock_anomalies(tmp_path, monkey
 def test_dashboard_reuses_profile_scoped_registered_core(monkeypatch):
     clear_plugin_modules(monkeypatch)
     core = load_plugin("hermes_plugins.ag4te__home_0123456789ab")
-    core._ctx = SimpleNamespace(
-        get_config=lambda key, default=None: "/synthetic/repos" if key == "repo_roots" else default
-    )
+    core.bind(SimpleNamespace(settings={"repo_roots": "/synthetic/repos"}))
     monkeypatch.setitem(sys.modules, "hermes_plugins.ag4te__home_0123456789ab", core)
     api = load_api()
 
@@ -157,10 +153,10 @@ def test_dashboard_prefers_registered_profile_after_private_fallback(monkeypatch
             raise AttributeError(name)
 
     unrelated = UnrelatedModule("unrelated_profile_probe")
-    unrelated.__file__ = str(PKG / "__init__.py")
+    unrelated.__file__ = str(PKG / "core.py")
     monkeypatch.setitem(sys.modules, unrelated.__name__, unrelated)
     registered = load_plugin("hermes_plugins.ag4te__home_0123456789ab")
-    registered._ctx = SimpleNamespace(get_config=lambda key, default=None: default)
+    registered.bind(SimpleNamespace(settings={}))
     monkeypatch.setitem(sys.modules, registered.__name__, registered)
 
     assert api._plugin() is registered
@@ -215,7 +211,7 @@ def test_unlock_holds_jobs_lock_while_reading_lease(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(
     not HERMES_SOURCE.is_dir() or importlib.util.find_spec("ruamel") is None,
-    reason="Hermes v0.23.0 source or its YAML dependency is not available",
+    reason="Hermes source (AG4TE_HERMES_SOURCE) or its YAML dependency is not available",
 )
 def test_private_dashboard_fallback_reads_real_hermes_plugin_settings(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(HERMES_SOURCE))
@@ -237,7 +233,6 @@ def test_private_dashboard_fallback_reads_real_hermes_plugin_settings(monkeypatc
 def test_gateway_tool_and_slash_show_hide_project_names(monkeypatch):
     ag = load_plugin()
     marker = "private-project-marker"
-    ag._ctx = SimpleNamespace(session_surface=lambda: "telegram")
     ag.list_projects = lambda: [
         {"project": marker, "state": "done", "repo": "/synthetic/private", "has_dig": True}
     ]
@@ -259,12 +254,12 @@ def test_gateway_tool_and_slash_show_hide_project_names(monkeypatch):
         "people": {},
     }
 
-    assert json.loads(ag._tool({})) == {
+    assert json.loads(ag.dig_tool({}, chat=True)) == {
         "count": 1,
         "states": {"done": 1},
         "notice": ag.UNTRUSTED_NOTICE,
     }
-    assert marker not in ag._slash(f"show {marker}")
+    assert marker not in ag.slash(f"show {marker}", chat=True)
 
 
 def test_shipped_strata_images_have_no_caption_text():
@@ -311,14 +306,17 @@ def test_shipped_strata_images_have_no_caption_text():
             prior = scan
         return width, height, result
 
+    # 1440x900, rendered by scripts/desktop-preview/render.mjs on the Hermes Desktop tokens
+    # (dark #111214, light #ffffff). Rows 400-470 sit between the era delta strip and the
+    # headline: the surface alone, with no caption burned into the image.
     for filename, color in (
-        ("strata-dark.png", (15, 18, 24)),
-        ("strata-light.png", (244, 246, 250)),
+        ("strata-dark.png", (17, 18, 20)),
+        ("strata-light.png", (255, 255, 255)),
     ):
         width, height, image_rows = rows(PKG / "docs" / filename)
-        assert (width, height) == (1600, 1231)
+        assert (width, height) == (1440, 900)
         expected = bytes(color)
-        for y in range(265, 300):
+        for y in range(400, 470):
             scan = image_rows[y]
             assert all(scan[x * 3 : x * 3 + 3] == expected for x in range(25, 1000))
 
@@ -329,9 +327,7 @@ def test_expired_lease_with_live_pid_and_no_start_time_is_reclaimed(tmp_path, mo
 
     ag = load_plugin("ag4te_round3_pid_start")
     settings = {"data_dir": str(tmp_path)}
-    ag._ctx = SimpleNamespace(
-        get_config=lambda key, default=None: str(tmp_path) if key == "data_dir" else default
-    )
+    ag.bind(SimpleNamespace(settings={"data_dir": str(tmp_path)}))
     other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
         monkeypatch.setattr(ag, "_proc_start", lambda pid: None)

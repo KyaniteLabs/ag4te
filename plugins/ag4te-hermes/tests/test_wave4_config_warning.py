@@ -8,15 +8,17 @@ PKG = Path(__file__).resolve().parent.parent
 
 
 def test_failing_config_read_warns_once_and_uses_the_default():
-    spec = importlib.util.spec_from_file_location("ag4te_w4_cfg", PKG / "__init__.py")
+    spec = importlib.util.spec_from_file_location("ag4te_w4_cfg", PKG / "core.py")
     ag = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ag)
 
-    class BrokenCtx:
-        def get_config(self, key, default=None):
+    class BrokenSettings:
+        def get(self, key, default=None):
             raise RuntimeError("config store unreadable at /home/ada/.hermes")
 
-    ag._ctx = BrokenCtx()
+    from types import SimpleNamespace
+
+    ag.bind(SimpleNamespace(settings=BrokenSettings()))
     key = next(iter(ag.DEFAULTS))
     caplog = []
     handler = logging.Handler()
@@ -28,7 +30,7 @@ def test_failing_config_read_warns_once_and_uses_the_default():
         ag._cfg(next(iter(list(ag.DEFAULTS)[1:])))
     finally:
         ag.logger.removeHandler(handler)
-        ag._ctx = None
+        ag.bind(None)
     assert first == second == ag.DEFAULTS[key]
     warnings = [r for r in caplog if r.levelno == logging.WARNING and "config" in r.getMessage()]
     assert len(warnings) == 1

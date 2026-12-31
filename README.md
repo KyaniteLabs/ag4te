@@ -17,7 +17,7 @@
 hermes plugins install ag4te
 ```
 
-That one line installs AG4TE as a [Hermes](https://github.com/NousResearch/hermes-agent) plugin from the catalog (Hermes `>= 0.21.6`); answer the enable prompt, or run `hermes plugins enable ag4te` afterwards. Want only the `devarch` command line? `pipx install "git+https://github.com/KyaniteLabs/ag4te.git"`, see [Installation](#installation).
+That one line installs AG4TE as a [Hermes](https://github.com/NousResearch/hermes-agent) plugin from the catalog (Hermes `>= 1.1.0`; an older Hermes keeps AG4TE `0.2.0`); answer the enable prompt, or run `hermes plugins enable ag4te` afterwards. Want only the `devarch` command line? `pipx install "git+https://github.com/KyaniteLabs/ag4te.git"`, see [Installation](#installation).
 
 DevArch treats your git history as structured data. It extracts commits into a queryable SQLite database, runs heuristic signal detection (gaps, velocity shifts, author changes), executes specialized analysis vectors, and generates interactive HTML visualizations and markdown reports. Built for engineers, researchers, and AI agents that need to understand how a codebase evolved.
 

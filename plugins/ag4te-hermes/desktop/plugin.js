@@ -1,18 +1,112 @@
 // AG4TE for Hermes Desktop: dig a git repo and read its history like rock strata.
 // Plain ESM, no build step. Chrome uses the app's theme variables (var(--ui-*)); the
-// seven work-type colours are a fixed, validated palette with a dark and a light set.
+// seven work-type colours come from one resolved palette: five calibrated presets, each with
+// a dark and a light set, plus per-slice overrides the reader picks (kept in local storage).
 import * as sdk from '@hermes/plugin-sdk'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const PATH = '/ag4te'
 const KINDS = ['feat', 'fix', 'refactor', 'docs', 'ops', 'test', 'other']
 const KIND_LABEL = { feat: 'Features', fix: 'Fixes', refactor: 'Refactors', docs: 'Docs', ops: 'Ops & chores', test: 'Tests', other: 'Other', merge: 'Merge' }
-// Colour follows the work type, never its rank. Validated for CVD separation on each surface.
-const PALETTE = {
-  dark: { feat: '#00a2ce', fix: '#d84497', refactor: '#8b61e3', docs: '#00ad71', ops: '#366bd3', test: '#7ca215', other: '#8a94a8' },
-  light: { feat: '#008fb3', fix: '#c61d78', refactor: '#7544cd', docs: '#009962', ops: '#2256bb', test: '#6c8e03', other: '#8a94a8' }
+// palette:start (pure; tests/pane-events.test.cjs evaluates this block in node)
+// Colour follows the work type, never its rank. Each preset carries a dark and a light set,
+// both measured against the Hermes card of that theme: every kind but the neutral `other`
+// clears 3:1 (other clears 2.6:1, the validated default's own light value), and the kinds keep
+// a minimum separation under normal vision and under protan, deutan and tritan simulation
+// (tests/pane-events.test.cjs computes both). `geode` is the palette this page shipped with.
+const PRESETS = [
+  { id: 'geode', name: 'Geode', blurb: 'Cool aqua, magenta and amethyst. The default.',
+    dark: { feat: '#00a2ce', fix: '#d84497', refactor: '#8b61e3', docs: '#00ad71', ops: '#366bd3', test: '#7ca215', other: '#8a94a8' },
+    light: { feat: '#008fb3', fix: '#c61d78', refactor: '#7544cd', docs: '#009962', ops: '#2256bb', test: '#6c8e03', other: '#8a94a8' } },
+  { id: 'ochre', name: 'Ochre Strata', blurb: 'Terracotta, sandstone and red jasper.',
+    dark: { feat: '#e0835a', fix: '#d6455d', refactor: '#58b8a6', docs: '#e3a94e', ops: '#8f9bb5', test: '#a3bd7e', other: '#c2b8a6' },
+    light: { feat: '#b4471f', fix: '#b41f3c', refactor: '#1b7f70', docs: '#946600', ops: '#4f5f82', test: '#4f7a2a', other: '#6f6557' } },
+  { id: 'okabe', name: 'Okabe-Ito (CVD)', blurb: 'The colourblind-safe set, tuned per theme.',
+    dark: { feat: '#3d8fe0', fix: '#ff7a4d', refactor: '#d58ab6', docs: '#17b587', ops: '#f5c24a', test: '#8fd0f5', other: '#b9bec6' },
+    light: { feat: '#00629c', fix: '#c0392b', refactor: '#a85c88', docs: '#00845f', ops: '#a06a00', test: '#1f8fc4', other: '#595959' } },
+  { id: 'mineral', name: 'Mineral Studio', blurb: 'Lapis, carnelian, amethyst and jade.',
+    dark: { feat: '#3f74e6', fix: '#f37f68', refactor: '#c77df0', docs: '#4fc9a5', ops: '#52c8df', test: '#e8b856', other: '#aeb7c2' },
+    light: { feat: '#1f4fa8', fix: '#c74632', refactor: '#9c5fe0', docs: '#1f8a66', ops: '#137f96', test: '#a56f12', other: '#6f7a87' } },
+  { id: 'focus', name: 'Signal Focus', blurb: 'Quiet slate; features and fixes stand out.',
+    dark: { feat: '#19c3d8', fix: '#ff5c5c', refactor: '#747d8d', docs: '#8790a0', ops: '#616a7a', test: '#9aa2b0', other: '#adb4c0' },
+    light: { feat: '#0a7fb5', fix: '#d11f3a', refactor: '#4d5462', docs: '#5b6270', ops: '#686f7d', test: '#3f4653', other: '#747b89' } }
+]
+const HEX = /^#[0-9a-f]{6}$/i
+const PALETTE_KEY = 'ag4te.palette.v1'
+const MODES = ['dark', 'light']
+const freshPalette = () => ({ preset: PRESETS[0].id, overrides: { dark: {}, light: {} } })
+const presetOf = id => PRESETS.find(p => p.id === id) || PRESETS[0]
+const validHex = v => typeof v === 'string' && HEX.test(v)
+// Only a valid hex for a known slice, on a known surface, survives; anything else is dropped,
+// so a corrupt store or a bad input can never reach an SVG fill or a color-mix().
+function cleanOverrides(raw) {
+  const out = { dark: {}, light: {} }
+  if (!raw || typeof raw !== 'object') return out
+  for (const mode of MODES) {
+    const src = raw[mode]
+    if (src && typeof src === 'object') for (const k of KINDS) if (validHex(src[k])) out[mode][k] = src[k].toLowerCase()
+  }
+  return out
 }
+function cleanPalette(raw) {
+  const preset = raw && typeof raw === 'object' && PRESETS.some(p => p.id === raw.preset) ? raw.preset : PRESETS[0].id
+  return { preset, overrides: cleanOverrides(raw && raw.overrides) }
+}
+function loadPalette(store) {
+  // Restricted storage throws on access; corrupt data falls back to the default.
+  try {
+    const text = store && typeof store.getItem === 'function' ? store.getItem(PALETTE_KEY) : null
+    return text ? cleanPalette(JSON.parse(text)) : freshPalette()
+  } catch { return freshPalette() }
+}
+function savePalette(store, settings) {
+  try { if (store && typeof store.setItem === 'function') store.setItem(PALETTE_KEY, JSON.stringify(settings)) } catch { /* storage unavailable */ }
+}
+// The one object every chart, legend, tooltip and badge reads its slice colours from.
+function resolvePalette(mode, settings) {
+  const overrides = cleanOverrides(settings && settings.overrides)
+  return { ...presetOf(settings && settings.preset)[mode], ...overrides[mode] }
+}
+function withOverride(settings, mode, kind, hex) {
+  if (!MODES.includes(mode) || !KINDS.includes(kind) || !validHex(hex)) return cleanPalette(settings)
+  const next = cleanPalette(settings)
+  next.overrides[mode][kind] = hex.toLowerCase()
+  return next
+}
+function withPreset(settings, id) {
+  if (!PRESETS.some(p => p.id === id)) return cleanPalette(settings)
+  return { preset: id, overrides: cleanOverrides(settings && settings.overrides) }
+}
+function clearOverrides(settings) {
+  return { preset: cleanPalette(settings).preset, overrides: { dark: {}, light: {} } }
+}
+function hasOverrides(settings) {
+  const o = cleanOverrides(settings && settings.overrides)
+  return MODES.some(mode => KINDS.some(k => o[mode][k]))
+}
+// Which surface a computed CSS colour sits on. Chrome hands a color-mix() text colour back as
+// `color(srgb r g b / a)` with 0..1 parts, and a plain one as `rgb(r, g, b)` or `rgba(...)` with
+// 0..255 parts; both are read, so a dark theme is never mistaken for a light one.
+function luminanceOf(color) {
+  const s = String(color || '').trim()
+  const linear = v => { const c = v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; return c }
+  const rgb255 = s.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i)
+  if (rgb255) return 0.2126 * rgb255[1] + 0.7152 * rgb255[2] + 0.0722 * rgb255[3]
+  const srgb = s.match(/^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i)
+  if (srgb) return (0.2126 * srgb[1] + 0.7152 * srgb[2] + 0.0722 * srgb[3]) * 255
+  const ok = s.match(/^oklab\(\s*([\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)/i)
+  if (ok) { // Oklab to linear sRGB, then gamma-encoded 0..255
+    const [L, a, b] = [+ok[1], +ok[2], +ok[3]]
+    const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3, m = (L - 0.1055613451 * a - 0.0638541728 * b) ** 3, s_ = (L - 0.0894841775 * a - 1.291485548 * b) ** 3
+    const lin = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s_, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s_, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s_]
+    const enc = lin.map(v => { v = Math.min(1, Math.max(0, v)); return v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055 })
+    return 0.2126 * enc[0] * 255 + 0.7152 * enc[1] * 255 + 0.0722 * enc[2] * 255
+  }
+  return null
+}
+const modeOfColor = color => { const l = luminanceOf(color); return l == null ? null : l > 128 ? 'dark' : 'light' }
+// palette:end
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const SIGNAL_ROWS = ['velocity', 'scope', 'author', 'gap']
 const SIGNAL_LABEL = { velocity: 'Pace', scope: 'Scope', author: 'People', gap: 'Quiet' }
@@ -23,7 +117,7 @@ const PAGE = 60
 // The stone renders 'other' as milky chalcedony, the translucent layer between an agate's colours.
 const CHALCEDONY = '#c4b5f0'
 
-const PANE_VIEWS = ['overview', 'story', 'strata', 'rhythm', 'churn', 'practices', 'turning-points', 'people', 'change-size', 'files', 'releases', 'commits']
+const PANE_VIEWS = ['overview', 'story', 'strata', 'rhythm', 'churn', 'practices', 'turning-points', 'people', 'change-size', 'files', 'releases', 'commits', 'risk']
 const validProject = s => typeof s === 'string' && /^[a-z0-9][a-z0-9_-]{0,62}$/.test(s) && s.trim() === s
 const validItem = s => typeof s === 'string' && s.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(s) && s.trim() === s
 function validPaneEvent(name, p) {
@@ -224,6 +318,87 @@ const CSS = `
 .ag-run .now{animation:ag-pulse 1.4s ease-in-out infinite}
 @keyframes ag-pulse{50%{opacity:.45}}
 @container (max-width:760px){.ag-lead{grid-template-columns:minmax(0,1fr)}.ag-stone{width:200px;justify-self:center}.ag-lead h2{font-size:22px}}
+.ag-mark{display:inline-block;flex:none;width:28px;height:28px;border-radius:6px;object-fit:cover}
+.ag-brand .ag-mark{margin-right:2px}
+.ag-ghost .ag-mark{margin-bottom:4px}
+.ag-colors{position:relative;display:inline-flex}
+.ag-colors-btn{display:inline-flex;align-items:center;gap:8px}
+.ag-colors-btn .dots{display:inline-flex;gap:2px}
+.ag-colors-btn .dots i,.ag-preset .dots i{width:9px;height:9px;border-radius:3px;display:inline-block;border:1px solid color-mix(in srgb,var(--ui-text-primary) 18%,transparent)}
+.ag-colors-btn[aria-expanded=true]{border-color:var(--ui-accent);color:var(--ui-text-primary)}
+.ag-pop{position:absolute;left:0;top:calc(100% + 8px);z-index:20;width:min(520px,calc(100vw - 32px));max-height:min(640px,calc(100vh - 120px));overflow:auto;
+  background:var(--ui-bg-elevated);color:var(--ui-text-primary);border:1px solid var(--ui-stroke-secondary);border-radius:10px;padding:14px 16px;box-shadow:0 18px 44px -14px rgba(0,0,0,.5)}
+.ag-pop h4{margin:0 0 8px;font:600 11px/1 var(--ag-mono);letter-spacing:.06em;text-transform:uppercase;color:var(--ui-text-secondary)}
+.ag-pop-sec+.ag-pop-sec{margin-top:14px;padding-top:12px;border-top:1px solid var(--ui-stroke-tertiary)}
+.ag-presets{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
+.ag-preset{display:flex;flex-direction:column;align-items:flex-start;gap:7px;text-align:left;font:inherit;font-size:12.5px;color:var(--ui-text-primary);
+  background:transparent;border:1px solid var(--ui-stroke-tertiary);border-radius:8px;padding:9px 11px;cursor:pointer;min-width:0}
+.ag-preset:hover{background:var(--ui-control-hover-background)}
+.ag-preset[aria-pressed=true]{border-color:var(--ui-accent);background:var(--ui-control-active-background)}
+.ag-preset .dots{display:flex;gap:2px}
+.ag-preset b{display:block;font-weight:600;line-height:1.3}
+.ag-preset small{display:block;color:var(--ui-text-secondary);font-size:11.5px;line-height:1.35}
+.ag-slices{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px 14px}
+.ag-slice{display:grid;grid-template-columns:26px minmax(0,1fr) auto;gap:8px;align-items:center;font-size:12.5px;cursor:pointer;min-width:0}
+.ag-slice input[type=color]{width:26px;height:22px;padding:0;border:1px solid var(--ui-stroke-secondary);border-radius:5px;background:transparent;cursor:pointer}
+.ag-slice input[type=color]::-webkit-color-swatch-wrapper{padding:2px}
+.ag-slice input[type=color]::-webkit-color-swatch{border:0;border-radius:3px}
+.ag-slice code{font:11.5px var(--ag-mono);color:var(--ui-text-secondary)}
+.ag-pop-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px;padding-top:12px;border-top:1px solid var(--ui-stroke-tertiary);font-size:12.5px}
+.ag-filter{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;border:1px solid var(--ui-accent);border-radius:var(--ag-r);padding:8px 12px;background:var(--ui-bg-card);font-size:13px}
+.ag-filter b{font-weight:600}
+.ag-delta{display:grid;grid-template-columns:minmax(0,1.4fr) repeat(4,minmax(0,1fr));gap:10px 16px;align-items:center;border:1px solid var(--ui-stroke-tertiary);border-radius:var(--ag-r);padding:10px 14px;background:var(--ui-bg-card)}
+.ag-delta .hd b{display:block;font-size:13.5px}
+.ag-delta .hd span{display:block;color:var(--ui-text-secondary);font-size:12px}
+.ag-dcell small{display:block;font-size:11px;letter-spacing:.05em;text-transform:uppercase;color:var(--ui-text-secondary);margin-bottom:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ag-dcell b{font:600 15px/1.1 var(--ag-mono);font-variant-numeric:tabular-nums}
+.ag-dcell span{display:block;font:500 11.5px var(--ag-mono);color:var(--ui-text-secondary);margin-top:2px;white-space:nowrap}
+.ag-dcell span.up,.ag-dcell span.down{color:var(--ui-text-primary)}
+.ag-risk{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.ag-risk .ag-card h3{display:flex;align-items:center;gap:8px}
+.ag-n{font:500 10.5px/1.5 var(--ag-mono);color:var(--ui-text-secondary);border:1px solid var(--ui-stroke-tertiary);border-radius:4px;padding:0 5px;white-space:nowrap}
+.ag-pairs{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px;font-size:12.5px}
+.ag-pairs li{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:5px 6px;margin:0 -6px;border-radius:6px;min-width:0}
+.ag-pairs li:hover{background:var(--ui-control-hover-background)}
+.ag-pairs .pp{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ag-pairs .pp em{font-style:normal;color:var(--ui-text-tertiary);margin:0 4px}
+.ag-pairs .pp code,.ag-suggest code{font:12px var(--ag-mono)}
+.ag-pairs b{font:600 12px var(--ag-mono);text-variant-numeric:tabular-nums;white-space:nowrap}
+.ag-pairs .pct{font:600 12px var(--ag-mono);color:var(--ui-text-primary);min-width:38px;text-align:right}
+.ag-suggest{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 2px}
+.ag-suggest button{font:500 11.5px var(--ag-mono);border:1px solid var(--ui-stroke-tertiary);background:transparent;color:var(--ui-text-primary);border-radius:999px;padding:2px 8px;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ag-suggest button[aria-pressed=true]{border-color:var(--ui-accent);background:var(--ui-control-active-background)}
+.ag-anchor{margin-top:8px;border-top:1px solid var(--ui-stroke-tertiary);padding-top:8px}
+.ag-anchor .row{display:grid;grid-template-columns:minmax(0,1fr) auto 72px auto auto;gap:10px;align-items:center;font-size:12.5px;padding:3px 0;min-width:0}
+.ag-anchor .row .p{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ag-anchor .row .meter{width:72px;height:6px;border-radius:3px;background:var(--ui-stroke-tertiary);overflow:hidden}
+.ag-anchor .row .meter i{display:block;height:100%;border-radius:3px;background:var(--ag-seq)}
+.ag-anchor .row .role{font:500 10.5px var(--ag-mono);color:var(--ui-text-secondary);text-transform:uppercase;letter-spacing:.04em}
+.ag-bar{height:6px;border-radius:3px;background:var(--ui-stroke-tertiary);overflow:hidden;min-width:60px}
+.ag-bar i{display:block;height:100%;border-radius:3px}
+.ag-quad{display:block;width:100%;overflow:visible}
+.ag-quad text{font-family:var(--ag-mono);font-size:10px;fill:var(--ui-text-secondary);white-space:nowrap}
+.ag-quad .q{fill:var(--ag-seq);stroke:var(--ui-bg-card);stroke-width:1.2;cursor:pointer}
+.ag-quad .mid{stroke:var(--ui-stroke-secondary);stroke-width:.8;stroke-dasharray:2 4}
+.ag-rtable{margin-top:6px}.ag-rtable td,.ag-rtable th{padding:5px 6px}
+.ag-qtable td:first-child{white-space:normal;overflow:visible}.ag-qtable .ag-qnote{display:block;color:var(--ui-text-secondary);font-size:11px;line-height:1.3}
+.ag-badge{display:inline-flex;align-items:center;font:600 10px/1.5 var(--ag-mono);padding:0 5px;border-radius:4px;border:1px solid var(--ui-stroke-tertiary);color:var(--ui-text-secondary);white-space:nowrap}
+.ag-badge.warn{color:color-mix(in srgb,var(--ui-yellow,#c9a227) 85%,var(--ui-text-primary));border-color:color-mix(in oklab,var(--ui-yellow,#c9a227) 50%,transparent)}
+.ag-badge.risk{color:color-mix(in srgb,var(--ui-red,#d0453f) 85%,var(--ui-text-primary));border-color:color-mix(in oklab,var(--ui-red,#d0453f) 50%,transparent)}
+.ag-own{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;font-size:12.5px}
+.ag-own li{display:grid;grid-template-columns:minmax(72px,118px) minmax(0,1fr) auto;gap:10px;align-items:center;min-width:0}
+.ag-own .nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ag-own .nm small{display:block;color:var(--ui-text-secondary);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ag-own .t{display:flex;height:10px;border-radius:0 4px 4px 0;overflow:hidden;background:transparent}
+.ag-own .t i{display:block;height:100%}
+.ag-own .m{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end}
+.ag-qtable th.n,.ag-qtable td.n{text-align:right}
+.ag-note{display:flex;align-items:center;gap:8px;color:var(--ui-text-secondary);font-size:12.5px}
+.ag-chart .dim{opacity:.3}
+.ag-chart .pick{cursor:pointer}
+.ag-story li[data-era]{cursor:pointer}
+@container (max-width:1000px){.ag-risk{grid-template-columns:minmax(0,1fr)}.ag-delta{grid-template-columns:minmax(0,1fr) repeat(2,minmax(0,1fr))}}
+@container (max-width:760px){.ag-delta{grid-template-columns:minmax(0,1fr)}.ag-slices{grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}}
 @media (prefers-reduced-motion:reduce){.ag *{transition:none!important;animation:none!important}}
 `
 
@@ -262,10 +437,8 @@ function useMode(ref) {
   useEffect(() => {
     const read = () => {
       if (!ref.current) return
-      const m = getComputedStyle(ref.current).color.match(/[\d.]+/g)
-      if (!m) return
-      const [r, g, b] = m.map(Number)
-      setMode(0.2126 * r + 0.7152 * g + 0.0722 * b > 128 ? 'dark' : 'light')
+      const mode = modeOfColor(getComputedStyle(ref.current).color)
+      if (mode) setMode(mode)
     }
     read()
     if (typeof MutationObserver === 'undefined') return undefined
@@ -326,14 +499,45 @@ function binDays(days, unit) {
   return out
 }
 
-function Glyph({ size = 26 }) {
-  const id = useUid('ag-iris-')
-  return h('svg', { width: size, height: size, viewBox: '0 0 32 32', 'aria-hidden': true },
-    h('defs', null, h('linearGradient', { id, x1: 0, y1: 0, x2: 1, y2: 1 },
-      h('stop', { offset: '0', stopColor: '#00a2ce' }), h('stop', { offset: '.5', stopColor: '#8b61e3' }), h('stop', { offset: '1', stopColor: '#d84497' }))),
-    h('rect', { width: 32, height: 32, rx: 7, fill: `url(#${id})` }),
-    h('path', { d: 'M10.5 8v16M21.8 9.6C21.8 17 18 19.8 10.5 19.8', fill: 'none', stroke: '#0b0f16', strokeWidth: 2.9, strokeLinecap: 'round' }),
-    h('circle', { cx: 10.5, cy: 8, r: 3.5, fill: '#0b0f16' }), h('circle', { cx: 10.5, cy: 24, r: 3.5, fill: '#0b0f16' }), h('circle', { cx: 21.8, cy: 9.6, r: 3.5, fill: '#0b0f16' }))
+// ---------------------------------------------------------------------------- brand mark
+
+// The mark is the plugin's own icon.png, served by the backend (GET /icon serves the PNG;
+// GET /icon.json the same image as a data URL). Desktop's ctx.rest carries JSON only (its
+// bridge presents the gateway's credentials as headers, which a bare <img src> cannot send,
+// and parses every reply as JSON), so the image arrives as a data URL. A host that hands back
+// a Blob gets an object URL instead, revoked when the mark unmounts. One request a session;
+// a failed one is asked again on the next mount.
+const ICON_ROUTE = '/icon.json'
+let iconSrc // the data URL once it has arrived
+let iconRequest // the request in flight
+function iconFor(ctx) {
+  if (iconSrc) return Promise.resolve(iconSrc)
+  iconRequest ||= ctx.rest(ICON_ROUTE)
+    .then(r => {
+      if (typeof r?.src === 'string' && r.src.startsWith('data:image/png;base64,')) { iconSrc = r.src; return r.src }
+      if (typeof Blob !== 'undefined' && r instanceof Blob) return r
+      return null
+    }, () => null)
+    .then(src => { iconRequest = null; return src })
+  return iconRequest
+}
+// alt="": the wordmark beside it already names the plugin. Until the image lands its slot
+// keeps the size, so nothing jumps; a page that could not get it shows the wordmark alone.
+function Mark({ ctx, size = 28 }) {
+  const [src, setSrc] = useState(iconSrc) // undefined until the request answers, null when it failed
+  useEffect(() => {
+    if (iconSrc) return undefined
+    let live = true, made = ''
+    iconFor(ctx).then(r => {
+      const own = r && typeof Blob !== 'undefined' && r instanceof Blob && typeof URL !== 'undefined'
+      if (own) made = URL.createObjectURL(r)
+      if (!live) { if (made) URL.revokeObjectURL(made); return }
+      setSrc(own ? made : r)
+    })
+    return () => { live = false; if (made) URL.revokeObjectURL(made) }
+  }, [ctx])
+  return h('img', { className: 'ag-mark', src: src || undefined, width: size, height: size, alt: '', draggable: false,
+    'data-ag-mark': src ? 'loaded' : 'pending', style: { width: size, height: size, visibility: src ? undefined : 'hidden' } })
 }
 
 const TIP_W = 330 // matches .ag-tip max-width plus a margin
@@ -353,6 +557,19 @@ function kindRows(k, pal, on) {
 
 // Tooltip handlers for mouse, pen and touch: a tap shows the tip, moving away hides it.
 function tipOn(fn, leave) { return { onPointerMove: fn, onPointerDown: fn, onPointerLeave: leave } }
+
+// The era a day sits in. Days in a quiet gap belong to the era before them; a day before the
+// first era to the first one. Clicking the chart, the stone or a turning point filters the page
+// to that era (the window every chart and table below is read in).
+function eraIndexAt(d, day) {
+  const cs = d.clusters || []
+  let idx = -1
+  cs.forEach((c, i) => { if (day >= c.start && day <= c.end) idx = i })
+  if (idx >= 0) return idx
+  cs.forEach((c, i) => { if (day > c.end) idx = i })
+  return idx < 0 ? 0 : idx
+}
+const windowOf = (d, era) => { const c = era != null && era >= 0 && (d.clusters || [])[era]; return c ? { era, from: c.start, to: c.end } : null }
 
 // The turning points worth naming: strong signals, newest first, at most ten. The strata
 // rail numbers these same ten and the Turning points card lists them with those numbers.
@@ -375,7 +592,8 @@ function eraBody(c, no, pal, multiYear) {
     h('div', { key: 'd' }, fmtRange(c.start, c.end, multiYear)),
     h('div', { key: 'n', style: { marginBottom: 4 } }, `${num(c.commits)} commit${c.commits === 1 ? '' : 's'} · ${c.active_days} active day${c.active_days === 1 ? '' : 's'}`),
     ...(c.k ? kindRows(c.k, pal).slice(0, 3) : []),
-    c.author ? h('div', { key: 'a', className: 'ag-muted' }, c.author) : null]
+    c.author ? h('div', { key: 'a', className: 'ag-muted' }, c.author) : null,
+    h('div', { key: 'p', className: 'ag-muted' }, 'Click to filter the page to this era')]
 }
 
 // ---------------------------------------------------------------------------- agate (signature)
@@ -446,7 +664,7 @@ function stoneLayout(d, rad, core) {
 }
 // stone-layout:end
 
-function Agate({ d, pal, eraNo, hl, setHl, multiYear }) {
+function Agate({ d, pal, eraNo, hl, setHl, multiYear, onPick }) {
   const [tip, setTip] = useState(null)
   const box = useRef(null)
   const gid = useUid('ag-stone-')
@@ -480,7 +698,7 @@ function Agate({ d, pal, eraNo, hl, setHl, multiYear }) {
       for (let q = 0; q < run.per; q++) {
         const a0 = run.g0 - ((run.g0 - run.g1) * q) / run.per, a1 = run.g0 - ((run.g0 - run.g1) * (q + 1)) / run.per
         bands.push(h('path', { key: `b${i}-${s0}-${q}`, d: ring(a0, a1, 0, Math.PI * 2), fill: milky ? CHALCEDONY : pal[kind], fillOpacity: op * (q % 2 ? 0.8 : 1), className: `band${on ? ' on' : ''}`,
-          onPointerMove: tip, onPointerLeave: () => { setHl(null); setTip(null) }, onClick: () => setHl(i) }))
+          onPointerMove: tip, onPointerLeave: () => { setHl(null); setTip(null) }, onClick: () => { setHl(i); if (onPick) onPick(i) } }))
       }
     })
     if (i > 0) seams.push(h('path', { key: `e${i}`, d: loop(f0), fill: 'none', stroke: '#fff', strokeOpacity: 0.6, strokeWidth: 0.7, pointerEvents: 'none' }))
@@ -504,13 +722,13 @@ function Agate({ d, pal, eraNo, hl, setHl, multiYear }) {
       h('path', { d: loop(1.012), fill: 'none', stroke: '#7fd6f0', strokeOpacity: 0.55, strokeWidth: 1.4, pointerEvents: 'none' }),
       h('path', { d: loop(1), fill: `url(#${gid}-sheen)`, pointerEvents: 'none' }),
       h('path', { d: loop(1), fill: '#fff', filter: `url(#${gid}-grain)`, opacity: 0.07, pointerEvents: 'none', style: { mixBlendMode: 'overlay' } })),
-    h('figcaption', null, `Eras as bands, oldest at the rim`),
+    h('figcaption', null, `Eras as bands, oldest at the rim${onPick ? '. Click a band to filter the page to it.' : ''}`),
     h(Tip, { tip }))
 }
 
 // ---------------------------------------------------------------------------- strata (hero)
 
-function Strata({ d, pal, eraNo, hl, setHl, multiYear, sig, setSig }) {
+function Strata({ d, pal, eraNo, hl, setHl, multiYear, sig, setSig, win, onPick }) {
   const box = useRef(null)
   const uid = useUid('ag-s')
   const width = useWidth(box)
@@ -599,18 +817,29 @@ function Strata({ d, pal, eraNo, hl, setHl, multiYear, sig, setSig }) {
   const eraY = T - eraH - 8
   const eras = (d.clusters || []).map((c, i) => {
     const a = xDay(dayIndex(first, c.start)), b = xDay(dayIndex(first, c.end)), w = Math.max(3, b - a)
-    const no = eraNo[i], k = KINDS[argmax(c.k || [0])], isOn = hl === i
-    const handlers = { className: 'hit', 'data-ag-item': String(i), tabIndex: 0, onFocus: () => setHl(i), ...tipOn(e => { setHl(i); show(e, eraBody(c, no, pal, multiYear)) }, () => { setHl(null); setTip(null) }) }
+    const no = eraNo[i], k = KINDS[argmax(c.k || [0])], isOn = hl === i || (!!win && win.era === i)
+    const chosen = !!win && win.era === i
+    const pick = () => { if (onPick) onPick(i) }
+    const handlers = { className: 'hit', 'data-ag-item': String(i), 'data-ag-era': String(i), tabIndex: 0, role: 'button', 'aria-pressed': chosen,
+      'aria-label': `${no ? `Era ${no}` : 'Short burst'}, ${fmtRange(c.start, c.end, multiYear)}: ${num(c.commits)} commits. ${chosen ? 'Clear filter' : 'Filter the page to this era'}`,
+      onFocus: () => setHl(i), onClick: pick, onKeyDown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick() } },
+      ...tipOn(e => { setHl(i); show(e, eraBody(c, no, pal, multiYear)) }, () => { setHl(null); setTip(null) }) }
     // 24px-tall invisible target so thin ticks and short eras are easy to hit.
     const target = h('rect', { x: a - Math.max(0, (12 - w) / 2), y: eraY - 6, width: Math.max(12, w), height: 24, fill: 'transparent' })
     if (!no) return h('g', { key: 'era' + i, ...handlers }, target,
       h('rect', { x: a, y: eraY + eraH - 4, width: w, height: 4, rx: 1.5, fill: 'var(--ui-text-primary)', fillOpacity: isOn ? 0.7 : 0.3 }))
     return h('g', { key: 'era' + i, ...handlers }, target,
-      h('rect', { x: a, y: eraY, width: w, height: eraH, rx: 3, fill: pal[k], fillOpacity: hl == null || isOn ? 0.92 : 0.4, stroke: isOn ? 'var(--ui-text-primary)' : 'none', strokeWidth: 1.2 }),
+      h('rect', { x: a, y: eraY, width: w, height: eraH, rx: 3, fill: pal[k], fillOpacity: hl == null || isOn ? 0.92 : 0.4, stroke: chosen ? 'var(--ui-accent)' : isOn ? 'var(--ui-text-primary)' : 'none', strokeWidth: chosen ? 2 : 1.2 }),
       w >= 14 ? h('text', { x: a + w / 2, y: eraY + eraH - 2.5, textAnchor: 'middle', style: { fontSize: '9px', fontWeight: 700, fill: '#fff', pointerEvents: 'none' } }, String(no)) : null)
   })
   const hlc = hl != null && (d.clusters || [])[hl]
   const hlBand = hlc ? h('rect', { x: xDay(dayIndex(first, hlc.start)) - 2, y: T, width: Math.max(4, xDay(dayIndex(first, hlc.end)) - xDay(dayIndex(first, hlc.start)) + 4), height: ih, fill: 'var(--ui-text-primary)', opacity: 0.07, pointerEvents: 'none' }) : null
+  // With a filter on, the stretches outside the window are veiled in the card colour so the
+  // eye reads the window first; the eras rail above them stays clear.
+  const veilY = T, veilH = ih + B + sigH
+  const veil = win ? [
+    dayIndex(first, win.from) > 0 ? h('rect', { key: 'vl', 'data-ag-veil': 'left', x: L, y: veilY, width: Math.max(0, xDay(dayIndex(first, win.from)) - L), height: veilH, fill: 'var(--ui-bg-card)', opacity: 0.62, pointerEvents: 'none' }) : null,
+    dayIndex(first, win.to) < nDays - 1 ? h('rect', { key: 'vr', 'data-ag-veil': 'right', x: xDay(dayIndex(first, win.to)), y: veilY, width: Math.max(0, W - R - xDay(dayIndex(first, win.to))), height: veilH, fill: 'var(--ui-bg-card)', opacity: 0.62, pointerEvents: 'none' }) : null] : null
 
   // Signals rail: one row per kind of signal present. The top ten (strong, newest first)
   // are numbered like the Turning points card; the rest are small and dimmed.
@@ -650,7 +879,7 @@ function Strata({ d, pal, eraNo, hl, setHl, multiYear, sig, setSig }) {
     if (ri < 0) return null
     const x0 = xDay(Math.max(0, Math.min(nDays - 1, dayIndex(first, s.d)))), yy = sigY + ri * 16, no = rank.get(i), isOn = sig === i
     const xx = no ? (spread.get(i) ?? x0) : x0
-    return { i, no, el: h('g', { key: 'sg' + i, className: 'hit', ...tipOn(sigTip({ ...s, idx: i }, no), () => { setSig(null); setTip(null) }) },
+    return { i, no, el: h('g', { key: 'sg' + i, className: onPick ? 'hit pick' : 'hit', onClick: () => { if (onPick) onPick(eraIndexAt(d, s.d)) }, ...tipOn(sigTip({ ...s, idx: i }, no), () => { setSig(null); setTip(null) }) },
       h('circle', { cx: xx, cy: yy, r: 12, fill: 'transparent' }),
       no && xx !== x0 ? h('line', { x1: x0, x2: xx, y1: yy + 5, y2: yy + 2, stroke: 'var(--ui-text-secondary)', strokeWidth: 0.8 }) : null,
       no ? [h('circle', { key: 'c', cx: xx, cy: yy, r: isOn ? 8 : 6.5, fill: 'var(--ui-text-primary)', stroke: 'var(--ui-bg-card)', strokeWidth: 1.5 }),
@@ -672,7 +901,8 @@ function Strata({ d, pal, eraNo, hl, setHl, multiYear, sig, setSig }) {
       x: px, y: py, w: bw, cx: xBin(b),
       body: [h('b', { key: 'h' }, bin === 'day' ? fmtDayY(b.from) : `${fmtRange(b.from, b.to, multiYear)}${b.partial ? ' (so far)' : ''}`),
         h('div', { key: 'n', style: { marginBottom: 4 } }, `${num(b.n)} commit${b.n === 1 ? '' : 's'} · `, h('span', { className: 'ag-add' }, `+${short(b.ins)}`), ' ', h('span', { className: 'ag-del' }, `−${short(b.del)}`)),
-        ...rows, rows.length ? null : h('div', { key: 'q', className: 'ag-muted' }, 'Quiet')]
+        ...rows, rows.length ? null : h('div', { key: 'q', className: 'ag-muted' }, 'Quiet'),
+        onPick ? h('div', { key: 'p', className: 'ag-muted' }, 'Click to filter the page to this era') : null]
     })
   }
   const hover = e => {
@@ -684,8 +914,19 @@ function Strata({ d, pal, eraNo, hl, setHl, multiYear, sig, setSig }) {
     const bb = box.current.getBoundingClientRect()
     tipAt(best, e.clientX - bb.left, e.clientY - bb.top, bb.width)
   }
+  // A click or Enter on the plot filters the page to the era the bin under it belongs to.
+  const pick = bi => { if (onPick && bins[bi]) onPick(eraIndexAt(d, bins[bi].from)) }
+  const click = e => {
+    if (!bins.length) return
+    const svg = e.currentTarget.ownerSVGElement.getBoundingClientRect()
+    const sx = ((e.clientX - svg.left) / svg.width) * W
+    let best = 0, bd = Infinity
+    bins.forEach((b, i) => { const dd = Math.abs(xBin(b) - sx); if (dd < bd) { bd = dd; best = i } })
+    pick(best)
+  }
   const key = e => {
     if (!bins.length) return
+    if (e.key === 'Enter') { e.preventDefault(); pick(cur == null ? 0 : cur); return }
     const step = { ArrowRight: 1, ArrowLeft: -1, End: bins.length, Home: -bins.length }[e.key]
     if (step == null) return
     e.preventDefault()
@@ -697,7 +938,9 @@ function Strata({ d, pal, eraNo, hl, setHl, multiYear, sig, setSig }) {
   const totals = d.kind_totals || [], tsum = totals.reduce((a, b) => a + b, 0)
   return h('section', { 'data-ag-view': 'strata', className: 'ag-card ag-rise' },
     h('div', { className: 'ag-chead' },
-      h('div', null, h('h3', null, 'The strata'), h('p', { className: 'ag-sub' }, 'Every commit, stacked by the kind of work it was. Hatched stretches went quiet.')),
+      h('div', null, h('h3', null, 'The strata'), h('p', { className: 'ag-sub' }, onPick
+        ? 'Every commit, stacked by the kind of work it was. Click an era band, a bar or a numbered turning point to filter the page to that era; Escape clears it.'
+        : 'Every commit, stacked by the kind of work it was. Hatched stretches went quiet.')),
       h('div', { className: 'ag-tabs', role: 'group', 'aria-label': 'Bin size' },
         [['day', 'Days'], ['week', 'Weeks'], ['month', 'Months']].map(([v, l]) =>
           h('button', { key: v, type: 'button', 'aria-pressed': bin === v, onClick: () => { setBin(v); setCur(null); setTip(null) } }, l)))),
@@ -717,10 +960,10 @@ function Strata({ d, pal, eraNo, hl, setHl, multiYear, sig, setSig }) {
         h('text', { x: L, y: eraY - 5, style: { fontSize: '9.5px' } }, 'ERAS'),
         h('g', null, gaps), h('g', null, grid), hlBand, h('g', null, layers),
         h('rect', { x: L, y: T, width: iw, height: ih, fill: '#fff', filter: `url(#${uid}-grain)`, clipPath: `url(#${uid}-clip)`, opacity: 0.06, pointerEvents: 'none', style: { mixBlendMode: 'overlay' } }),
-        h('g', null, edges), partial, h('g', null, eras), h('g', null, signals), h('g', null, rels),
+        h('g', null, edges), partial, h('g', null, eras), h('g', null, signals), h('g', null, rels), veil,
         tip && tip.cx != null ? h('line', { x1: tip.cx, x2: tip.cx, y1: T, y2: T + ih, stroke: 'var(--ui-text-primary)', strokeWidth: 1, strokeDasharray: '3 3', pointerEvents: 'none' }) : null,
         h('rect', { className: 'hit', x: L, y: T, width: iw, height: ih, fill: 'transparent', tabIndex: 0, 'aria-label': 'Strata chart, use arrow keys',
-          onPointerMove: hover, onPointerDown: hover, onPointerLeave: () => setTip(null), onKeyDown: key, onBlur: () => { setTip(null); setCur(null) } })),
+          onPointerMove: hover, onPointerDown: hover, onPointerLeave: () => setTip(null), onClick: click, onKeyDown: key, onBlur: () => { setTip(null); setCur(null) } })),
       h(Tip, { tip })),
     h('div', { className: 'ag-foot' },
       h('span', null, `Top band: ${(d.clusters || []).length} eras, ${eraNo.filter(Boolean).length} with ${eraMin(d)}+ commits numbered and coloured by their main kind.${(d.releases || []).length ? ` Ticks under the axis: ${d.releases.length} releases.` : ''}`, sigH ? ` Bottom rail: ${(d.signals || []).length} signals; the ${top.length} numbered ones are the Turning points.` : ''),
@@ -731,11 +974,23 @@ function Strata({ d, pal, eraNo, hl, setHl, multiYear, sig, setSig }) {
 
 const STEPS = [20, 38, 56, 76, 96] // % of the sequential hue for the five count steps
 
-function Rhythm({ d }) {
+function Rhythm({ d, win }) {
   const box = useRef(null)
   const width = useWidth(box)
   const [tip, setTip] = useState(null)
-  const R = d.rhythm || []
+  // With a filter on, the heatmap is read again from the listed commits of the window (bots
+  // left out, as in the dig); without one it is the dig's own matrix.
+  const R = useMemo(() => {
+    if (!win) return d.rhythm || []
+    const m = Array.from({ length: 7 }, () => Array(24).fill(0))
+    for (const c of d.commits || []) {
+      if (c.day < win.from || c.day > win.to || c.ak === 'b') continue
+      const hour = Number(String(c.t).slice(11, 13))
+      if (!Number.isInteger(hour) || hour < 0 || hour > 23) continue
+      m[(parseDay(c.day).getUTCDay() + 6) % 7][hour]++ // Monday first, as the dig's matrix
+    }
+    return m
+  }, [d, win])
   const max = Math.max(1, ...R.flat())
   // Marginal bars: weekday totals on the right, hour totals along the bottom.
   const W = Math.max(300, width || 640), L = 34, T = 4, MR = 52, MB = 26, B = 20
@@ -776,7 +1031,7 @@ function Rhythm({ d }) {
   ]
   return h('section', { 'data-ag-view': 'rhythm', className: 'ag-card ag-rise' },
     h('div', { className: 'ag-chead' }, h('div', null, h('h3', null, 'When the work happens'),
-      h('p', { className: 'ag-sub' }, peak[0] ? `Busiest slot: ${DAYS[peak[1]]} around ${String(peak[2]).padStart(2, '0')}:00 (outlined), commit-local time. Bars show totals per weekday and per hour.` : 'No commits yet.'))),
+      h('p', { className: 'ag-sub' }, (peak[0] ? `Busiest slot: ${DAYS[peak[1]]} around ${String(peak[2]).padStart(2, '0')}:00 (outlined), commit-local time. Bars show totals per weekday and per hour.` : 'No commits yet.') + (win ? ' This era only, from its listed commits.' : '')))),
     h('div', { className: 'ag-chart', ref: box },
       h('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `Commits by weekday and hour. Busiest weekday ${DAYS[argmax(dayTot)]}, busiest hour ${String(argmax(hourTot)).padStart(2, '0')}:00.` }, h('g', null, cells), h('g', null, margins), h('g', null, labels)),
       h(Tip, { tip })),
@@ -787,7 +1042,7 @@ function Rhythm({ d }) {
 
 // ---------------------------------------------------------------------------- churn (lines added / removed)
 
-function Churn({ d }) {
+function Churn({ d, win }) {
   const box = useRef(null)
   const width = useWidth(box)
   const [tip, setTip] = useState(null)
@@ -811,7 +1066,7 @@ function Churn({ d }) {
           h('line', { key: 'l' + v, x1: L, x2: W - R, y1: mid + sc(v), y2: mid + sc(v), stroke: 'var(--ui-stroke-tertiary)', strokeWidth: 0.6, strokeDasharray: '2 4' }),
           h('text', { key: 'tu' + v, x: L - 6, y: mid - sc(v) + 3.5, textAnchor: 'end' }, short(v)),
           h('text', { key: 'tl' + v, x: L - 6, y: mid + sc(v) + 3.5, textAnchor: 'end' }, short(v))]),
-        ...bins.map((b, i) => h('g', { key: i, className: 'hit',
+        ...bins.map((b, i) => h('g', { key: i, className: win && (b.from > win.to || b.to < win.from) ? 'hit dim' : 'hit',
           onPointerDown: e => e.currentTarget.dispatchEvent(new PointerEvent('pointermove', e)),
           onPointerMove: e => { const bb = box.current.getBoundingClientRect(); setTip({ x: e.clientX - bb.left, y: e.clientY - bb.top, w: bb.width, body: [h('b', { key: 'h' }, `Week of ${fmtDay(b.from)}${b.partial ? ' (so far)' : ''}`), h('div', { key: 'a', className: 'ag-add' }, `+${num(b.ins)} added`), h('div', { key: 'r', className: 'ag-del' }, `−${num(b.del)} removed`), h('div', { key: 'n', className: 'ag-muted' }, `${num(b.n)} commit${b.n === 1 ? '' : 's'}`)] }) },
           onPointerLeave: () => setTip(null) },
@@ -923,11 +1178,16 @@ function Practices({ d }) {
       : h('p', { className: 'ag-muted' }, 'Dig again to check practices.'))
 }
 
-function Turning({ d, sig, setSig, multiYear }) {
+function Turning({ d, sig, setSig, multiYear, win, onPick }) {
   const list = topSignals(d)
+  const era = s => eraIndexAt(d, s.d)
   return h('section', { 'data-ag-view': 'turning-points', className: 'ag-card ag-rise' },
-    h('div', { className: 'ag-chead' }, h('div', null, h('h3', null, 'Turning points'), h('p', { className: 'ag-sub' }, 'Strongest recent signals, newest first. Runs within a week fold into one. Numbers match the strata rail.'))),
+    h('div', { className: 'ag-chead' }, h('div', null, h('h3', null, 'Turning points'), h('p', { className: 'ag-sub' }, onPick
+      ? 'Strongest recent signals, newest first. Runs within a week fold into one. Numbers match the strata rail; choose one to filter the page to its era.'
+      : 'Strongest recent signals, newest first. Runs within a week fold into one. Numbers match the strata rail.'))),
     list.length ? h('ol', { className: 'ag-sig' }, list.map(s => h('li', { key: s.idx, 'data-ag-item': String(s.idx), className: sig === s.idx ? 'on' : undefined, tabIndex: 0,
+      role: 'button', 'aria-pressed': !!win && win.era === era(s), 'aria-label': `Filter the page to the era of this ${SIGNAL_LABEL[s.type] || 'signal'}`,
+      onClick: () => { if (onPick) onPick(era(s)) }, onKeyDown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (onPick) onPick(era(s)) } },
       onPointerEnter: () => setSig(s.idx), onPointerLeave: () => setSig(null), onFocus: () => setSig(s.idx), onBlur: () => setSig(null) },
       h('b', { className: 'no' }, s.no), h('time', null, multiYear ? fmtDayY(s.d) : fmtDay(s.d)), h('span', null, h('small', null, SIGNAL_LABEL[s.type] || s.type), s.detail, s.end && s.end !== s.d ? h('em', { className: 'ag-span' }, ` through ${multiYear ? fmtDayY(s.end) : fmtDay(s.end)}`) : null))))
       : h('p', { className: 'ag-muted' }, 'No turning points found.'))
@@ -984,7 +1244,7 @@ function Core({ d, pal, eraNo, era, setEra, hl, setHl }) {
 const CONV_RE = /^([a-z]+)(?:\(([^)]{1,40})\))?!?:\s+/i
 const WEEKDAY = s => DAYS[(parseDay(s).getUTCDay() + 6) % 7]
 
-function Commits({ d, pal, eraNo, hl, setHl, target }) {
+function Commits({ d, pal, eraNo, hl, setHl, target, win }) {
   const root = useRef(null)
   const focused = useRef(null)
   const filterTarget = useRef(null)
@@ -1014,7 +1274,8 @@ function Commits({ d, pal, eraNo, hl, setHl, target }) {
   const ql = q.trim().toLowerCase()
   const ec = era != null ? (d.clusters || [])[era] : null
   const rows = all.filter(c => (kind === 'all' || c.kind === kind) && (!ql || `${c.msg} ${c.author} ${(c.co || []).join(' ')} ${c.sha} ${c.pr ? '#' + c.pr : ''}`.toLowerCase().includes(ql))
-    && (!ec || (c.day >= ec.start && c.day <= ec.end)))
+    && (!ec || (c.day >= ec.start && c.day <= ec.end))
+    && (!win || (c.day >= win.from && c.day <= win.to)))
   const lmax = useMemo(() => Math.log1p(Math.max(1, ...(d.commits || []).map(c => Math.max(c.ins || 0, c.del || 0)))), [d.commits])
   const lw = v => (v ? Math.max(1, (Math.log1p(v) / lmax) * 22) : 0)
   const shown = rows.slice(0, n)
@@ -1051,7 +1312,7 @@ function Commits({ d, pal, eraNo, hl, setHl, target }) {
   return h('section', { ref: root, 'data-ag-view': 'commits', className: 'ag-card ag-rise' },
     h('div', { className: 'ag-chead' },
       h('div', null, h('h3', null, 'Commits'), h('p', { className: 'ag-sub' },
-        `Showing ${num(shown.length)} of ${num(rows.length)}${rows.length !== all.length ? ` matching (${num(all.length)} total)` : ''}${d.commits_truncated ? `, latest ${num(all.length)} kept` : ''}. Times in ${(d.manifest && d.manifest.time_zone) || 'the project zone'}${d.merge_count ? `; ${num(d.merge_count)} merges are grey and left out of the counts` : ''}.`)),
+        `Showing ${num(shown.length)} of ${num(rows.length)}${rows.length !== all.length ? ` matching (${num(all.length)} total)` : ''}${win ? ` in the filtered era (${fmtRange(win.from, win.to, true)})` : ''}${d.commits_truncated ? `, latest ${num(all.length)} kept` : ''}. Times in ${(d.manifest && d.manifest.time_zone) || 'the project zone'}${d.merge_count ? `; ${num(d.merge_count)} merges are grey and left out of the counts` : ''}.`)),
       h('div', { className: 'ag-tools' },
         h('input', { className: 'ag-search', type: 'search', placeholder: 'Search messages, authors, SHAs', value: q, 'aria-label': 'Search commits', onChange: e => { setQ(e.target.value); setN(PAGE) } }),
         h('select', { className: 'ag-select', value: kind, 'aria-label': 'Work type', onChange: e => { setKind(e.target.value); setN(PAGE) } },
@@ -1071,6 +1332,219 @@ function Commits({ d, pal, eraNo, hl, setHl, target }) {
     !rows.length ? h('p', { className: 'ag-muted', style: { marginTop: 10 } }, 'No commits match.') : null)))
 }
 
+// ---------------------------------------------------------------------------- colors popover
+
+// The header's Colors control: five presets and a per-slice override for the active theme, both
+// read by every chart at once. Escape and an outside press close it. The page handles Escape
+// itself and closes this first, so one key press never also clears a filter.
+function Colors({ mode, palette, open, onToggle, onClose, onPreset, onOverride, onReset }) {
+  const root = useRef(null)
+  const pal = resolvePalette(mode, palette)
+  const current = presetOf(palette.preset)
+  const dirty = hasOverrides(palette)
+  useEffect(() => {
+    if (!open || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
+    const down = e => { if (root.current && !root.current.contains(e.target)) onClose() }
+    document.addEventListener('pointerdown', down)
+    return () => document.removeEventListener('pointerdown', down)
+  }, [open, onClose])
+  return h('div', { className: 'ag-colors', ref: root },
+    h('button', { type: 'button', className: 'ag-chip ag-colors-btn', 'aria-expanded': open, 'aria-haspopup': 'dialog', 'aria-label': 'Slice colors',
+      title: `${current.name}${dirty ? ' (customized)' : ''}`, 'data-ag-colors': open ? 'open' : 'closed', onClick: onToggle },
+      h('i', { className: 'dots', 'aria-hidden': true }, KINDS.map(k => h('i', { key: k, style: { background: pal[k] } }))), 'Colors'),
+    open ? h('div', { className: 'ag-pop', role: 'dialog', 'aria-label': 'Slice colors', 'data-ag-popover': 'colors' },
+      h('div', { className: 'ag-pop-sec' }, h('h4', null, 'Presets'),
+        h('div', { className: 'ag-presets' }, PRESETS.map(p => h('button', { key: p.id, type: 'button', className: 'ag-preset', 'aria-pressed': palette.preset === p.id,
+          'data-ag-preset': p.id, onClick: () => onPreset(p.id) },
+          h('i', { className: 'dots', 'aria-hidden': true }, KINDS.map(k => h('i', { key: k, style: { background: p[mode][k] } }))),
+          h('span', null, h('b', null, p.name), h('small', null, p.blurb)))))),
+      h('div', { className: 'ag-pop-sec' }, h('h4', null, `Per slice · ${mode} theme`),
+        h('div', { className: 'ag-slices' }, KINDS.map(k => h('label', { key: k, className: 'ag-slice' },
+          h('input', { type: 'color', value: pal[k], 'data-ag-slice': k, 'aria-label': `Color for ${KIND_LABEL[k]}`, onChange: e => onOverride(mode, k, e.target.value) }),
+          h('span', null, KIND_LABEL[k]), h('code', null, pal[k]))))),
+      h('div', { className: 'ag-pop-foot' },
+        h('button', { type: 'button', className: 'ag-btn', disabled: !dirty, onClick: onReset }, 'Reset to preset'),
+        h('span', { className: 'ag-muted' }, dirty ? `Customized ${current.name}` : current.name))) : null)
+}
+
+// ---------------------------------------------------------------------------- change risk
+
+const TEST_PATH = /(^|\/)(tests?|__tests__|spec|e2e)\/|(_test|\.test|\.spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$/
+const DOC_PATH = /(^|\/)(docs?\/|README|CHANGELOG)|\.mdx?$/i
+const roleOf = p => TEST_PATH.test(p) ? 'test' : DOC_PATH.test(p) ? 'doc' : 'source'
+const pct = v => v == null ? '—' : `${Math.round(v * 100)}%`
+const shortPath = p => { const parts = String(p).split('/'); return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : String(p) }
+function Redig({ what }) {
+  return h('p', { className: 'ag-note', 'data-ag-redig': what }, `This dig has no ${what}. Re-dig to compute it.`)
+}
+// The pairs DevArch found changing together, narrowed by a path, with one file's blast radius
+// (the files that move with it, and which are tests or docs) read from the same pairs.
+function Coupling({ d }) {
+  const c = d.coupling
+  const [q, setQ] = useState('')
+  const [anchor, setAnchor] = useState('')
+  if (!c || !Array.isArray(c.pairs)) return h('section', { 'data-ag-view': 'coupling', className: 'ag-card ag-rise' }, h('h3', null, 'Change coupling'), h(Redig, { what: 'coupling readings' }))
+  const pairs = c.pairs.filter(p => typeof p.a === 'string' && typeof p.b === 'string')
+  const files = [...new Set(pairs.flatMap(p => [p.a, p.b]))].slice(0, 10)
+  const needle = q.trim().toLowerCase()
+  const rows = (needle ? pairs.filter(p => p.a.toLowerCase().includes(needle) || p.b.toLowerCase().includes(needle)) : pairs).slice(0, 5)
+  const coupled = pairs.filter(p => p.a === anchor || p.b === anchor)
+    .map(p => { const from = p.a === anchor; return { other: from ? p.b : p.a, co: p.co_changes, share: from ? p.a_to_b : p.b_to_a, back: from ? p.b_to_a : p.a_to_b, role: roleOf(from ? p.b : p.a) } })
+    .sort((x, y) => (y.share || 0) - (x.share || 0) || (y.co || 0) - (x.co || 0) || x.other.localeCompare(y.other))
+  return h('section', { 'data-ag-view': 'coupling', className: 'ag-card ag-rise' },
+    h('div', { className: 'ag-chead' },
+      h('div', null, h('h3', null, 'Change coupling'), h('p', { className: 'ag-sub' }, `${num(c.pairs_total ?? pairs.length)} pair${(c.pairs_total ?? pairs.length) === 1 ? '' : 's'} change together (${c.min_co_changes}+ shared commits, ${pct(c.min_coupling)}+ of one file's commits). Sweeps, merges and lockfiles left out.`)),
+      h('input', { className: 'ag-search', type: 'search', placeholder: 'Filter by path', value: q, 'aria-label': 'Filter coupled pairs by path', onChange: e => { setQ(e.target.value); setAnchor('') } })),
+    files.length ? h('div', { className: 'ag-suggest', role: 'group', 'aria-label': 'Inspect one file' },
+      files.map(f => h('button', { key: f, type: 'button', 'aria-pressed': anchor === f, title: f, onClick: () => { setAnchor(anchor === f ? '' : f); setQ('') } }, shortPath(f)))) : null,
+    h('ul', { className: 'ag-pairs' }, rows.length ? rows.map(p => h('li', { key: p.a + '\u0000' + p.b, title: `${p.a} (${pct(p.a_to_b)}) ⇄ ${p.b} (${pct(p.b_to_a)})` },
+      h('span', { className: 'pp' }, h('code', null, shortPath(p.a)), h('em', null, '⇄'), h('code', null, shortPath(p.b))),
+      h('b', null, `${p.co_changes}×`),
+      h('span', { className: 'pct', title: `the larger direction: of ${p.coupling === p.a_to_b ? p.a : p.b}'s commits` }, pct(p.coupling))))
+      : h('li', null, h('span', { className: 'ag-muted' }, needle || anchor ? 'No pair matches.' : 'No pair meets these thresholds.'))),
+    anchor ? h('div', { className: 'ag-anchor', 'data-ag-blast': anchor.slice(-60) },
+      h('h4', null, `Blast radius of ${shortPath(anchor)} · ${pct(coupled[0]?.share ?? 0)} is its strongest link`),
+      coupled.map(r => h('div', { key: r.other, className: 'row', title: `${r.other}: ${r.co} shared commits, ${pct(r.share)} of the anchor's and ${pct(r.back)} of its own` },
+        h('span', { className: 'p', title: r.other }, shortPath(r.other)), h('span', { className: 'role' }, r.role),
+        h('span', { className: 'meter', 'aria-hidden': true }, h('i', { style: { width: `${Math.round((r.share || 0) * 1000) / 10}%` } })),
+        h('b', null, `${r.co}×`), h('span', { className: 'pct' }, pct(r.share))))) : null)
+}
+// The riskiest files plotted fix density against churn (log scale), bubble size the 14-day
+// rework rate, then the same files with every input of their score.
+const RISK_ROWS = 5 // the ranked table shows the riskiest few; the plot holds every file scored
+function Rework({ d, meta }) {
+  const box = useRef(null)
+  const width = useWidth(box)
+  const r = d.rework_risk
+  if (!r || !Array.isArray(r.files)) return h('section', { 'data-ag-view': 'rework-risk', className: 'ag-card ag-rise' }, h('h3', null, 'Rework and bug breeding'), h(Redig, { what: 'rework readings' }))
+  const rows = r.files.filter(f => typeof f.path === 'string')
+  const maxLines = Math.max(1, (r.axes && r.axes.lines_changed && r.axes.lines_changed[1]) || 1, ...rows.map(f => f.lines_changed || 0))
+  // Drawn 1:1 at the measured width, so its type stays the size it says.
+  const W = Math.max(280, width || 480), H = 184, L = 70, Rr = 10, T = 10, B = 22, iw = W - L - Rr, ih = H - T - B
+  const x = v => L + (Math.sqrt(Math.min(v, maxLines)) / Math.sqrt(maxLines)) * iw // square root: mid-sized files spread apart
+  const y = v => T + ih - Math.min(1, Math.max(0, v)) * ih
+  const lines = rows.map(f => f.lines_changed || 0).sort((a, b) => a - b)
+  const mid = lines.length ? lines[Math.floor(lines.length / 2)] : 0
+  const note = meta || {}
+  return h('section', { 'data-ag-view': 'rework-risk', className: 'ag-card ag-rise' },
+    h('div', { className: 'ag-chead' }, h('div', null, h('h3', null, 'Rework and bug breeding'), h('p', { className: 'ag-sub' }, `Score = churn × fix density × 14-day rework over ${num(r.sample_size)} files. Up and right breeds bugs; a bigger bubble is more rework.`))),
+    h('div', { className: 'ag-chart', ref: box },
+      h('svg', { className: 'ag-quad', width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `Fix density against lines changed for the ${rows.length} riskiest files` },
+        h('line', { className: 'mid', x1: x(mid), x2: x(mid), y1: T, y2: T + ih }), h('line', { className: 'mid', x1: L, x2: W - Rr, y1: y(0.5), y2: y(0.5) }),
+        rows.map(f => h('circle', { key: f.path, className: 'q', cx: x(f.lines_changed || 0), cy: y(f.fix_density || 0), r: 2.5 + Math.sqrt(f.rework_14d_rate || 0) * 5.5,
+          fillOpacity: 0.35 + (f.risk_score || 0) * 0.65, 'data-ag-point': f.path.slice(-60) },
+          h('title', null, `${f.path}: ${num(f.lines_changed)} lines, ${pct(f.fix_density)} fixes, ${pct(f.rework_14d_rate)} rework, score ${f.risk_score}`))),
+        h('text', { x: L, y: H - 6 }, 'fewer lines'), h('text', { x: W - Rr, y: H - 6, textAnchor: 'end' }, 'more lines (√ scale)'),
+        h('text', { x: L - 6, y: T + 8, textAnchor: 'end' }, '100% fixes'), h('text', { x: L - 6, y: T + ih, textAnchor: 'end' }, '0%'))),
+    h('table', { className: 'ag-table ag-rtable' },
+      h('colgroup', null, [42, 11, 13, 11, 12, 11].map((w, i) => h('col', { key: i, style: { width: `${w}%` } }))),
+      h('thead', null, h('tr', null, h('th', null, 'File'), h('th', { className: 'n' }, 'Commits'), h('th', { className: 'n' }, 'Lines'), h('th', { className: 'n' }, 'Fixes'), h('th', { className: 'n' }, '14d rework'), h('th', { className: 'n' }, 'Score'))),
+      h('tbody', null, rows.slice(0, RISK_ROWS).map(f => h('tr', { key: f.path, 'data-ag-risk': f.path.slice(-60) }, h('td', { title: f.path }, shortPath(f.path)), h('td', { className: 'n' }, num(f.commits)),
+        h('td', { className: 'n' }, num(f.lines_changed)), h('td', { className: 'n' }, pct(f.fix_density)), h('td', { className: 'n' }, pct(f.rework_14d_rate)), h('td', { className: 'n' }, (f.risk_score || 0).toFixed(3)))))),
+    h('p', { className: 'ag-muted' }, `Ranked table shows the ${Math.min(RISK_ROWS, rows.length)} riskiest of ${num(r.sample_size)} files. Lockfiles, minified bundles, source maps and build output left out (${num(note.noise_paths_excluded)} path${note.noise_paths_excluded === 1 ? '' : 's'}); ${num(note.mega_commits_excluded)} sweep${note.mega_commits_excluded === 1 ? '' : 's'} of ${note.max_commit_files ? `more than ${num(note.max_commit_files)} files` : 'many files'} and ${num(note.merges)} merge${note.merges === 1 ? '' : 's'} left out.`))
+}
+// People, agents and bots side by side; every rate names the sample it rests on.
+function Quality({ d }) {
+  const q = d.contributor_quality
+  if (!q || !q.people) return h('section', { 'data-ag-view': 'contributor-quality', className: 'ag-card ag-rise' }, h('h3', null, 'Human vs. agent quality'), h(Redig, { what: 'contributor readings' }))
+  const row = (key, name, r, note) => h('tr', { key, 'data-ag-bucket': key },
+    h('td', null, name, note ? h('small', { className: 'ag-rng ag-qnote' }, note) : null),
+    h('td', { className: 'n' }, h('span', { className: 'ag-n', title: 'commits that touch at least one tracked file: the sample every rate rests on' }, `n=${num(r.n)}`)),
+    h('td', { className: 'n', title: 'all commits by this group' }, num(r.commits)),
+    h('td', { className: 'n' }, pct(r.rework_72h_rate), r.fix_72h_rate != null ? h('small', { className: 'ag-rng' }, `fix ${pct(r.fix_72h_rate)}`) : null),
+    h('td', { className: 'n' }, r.median_change_size == null ? '—' : num(r.median_change_size)),
+    h('td', { className: 'n' }, pct(r.test_touch_ratio)))
+  const named = Array.isArray(q.named_agents) ? q.named_agents : []
+  const gen = Array.isArray(q.generated_by) ? q.generated_by : []
+  return h('section', { 'data-ag-view': 'contributor-quality', className: 'ag-card ag-rise' },
+    h('div', { className: 'ag-chead' }, h('div', null, h('h3', null, 'Human vs. agent quality'),
+      h('p', { className: 'ag-sub' }, `Rework = a touched file changed again within ${q.window_hours || 72}h by a later non-merge, non-bot commit. n = commits with tracked files; — when n is 0. A lead, not a verdict on people.`))),
+    h('table', { className: 'ag-table ag-qtable' },
+      h('colgroup', null, [26, 12, 12, 16, 16, 18].map((w, i) => h('col', { key: i, style: { width: `${w}%` } }))),
+      h('thead', null, h('tr', null, h('th', null, 'Who'), h('th', { className: 'n' }, 'Sample'), h('th', { className: 'n' }, 'Commits'), h('th', { className: 'n' }, 'Rework 72h'), h('th', { className: 'n' }, 'Median lines'), h('th', { className: 'n' }, 'Touch tests'))),
+      h('tbody', null,
+        row('people', 'People', q.people, q.people.agent_assisted ? `${num(q.people.agent_assisted)} agent-assisted` : ''),
+        row('agents', 'Agents', q.agents, q.agents.co_authored ? `${num(q.agents.co_authored)} co-authored` : ''),
+        named.map(a => row('agent-' + a.name, `· ${a.name}`, a, a.co_authored ? `${num(a.co_authored)} co-authored` : '')),
+        row('bots', 'Bots', q.bots))),
+    gen.length ? h('p', { className: 'ag-muted', 'data-ag-generated': 'true' }, 'Generated-By trailers: ', gen.map(g => `${g.name} (${num(g.commits)})`).join(', ')) : null)
+}
+// Who holds each subsystem's knowledge, decayed; a single owner or a long silence is flagged.
+function Ownership({ d }) {
+  const o = d.ownership_risk
+  if (!o || !Array.isArray(o.rows) || !o.repository) return h('section', { 'data-ag-view': 'ownership-risk', className: 'ag-card ag-rise' }, h('h3', null, 'Knowledge decay and bus factor'), h(Redig, { what: 'ownership readings' }))
+  const repo = o.repository
+  const stale = o.stale_after_days || 90
+  const alert = (r, a) => h('span', { key: a, className: `ag-badge ${a === 'single-owner' ? 'risk' : 'warn'}`, 'data-ag-alert': a }, a === 'single-owner' ? '1 owner' : a)
+  return h('section', { 'data-ag-view': 'ownership-risk', className: 'ag-card ag-rise' },
+    h('div', { className: 'ag-chead' }, h('div', null, h('h3', null, 'Knowledge decay and bus factor'),
+      h('p', { className: 'ag-sub' }, `Repository bus factor ${repo.bus_factor}: ${repo.top_owner || 'no one'} holds ${pct(repo.top_share)} of the decayed weight (${num(o.half_life_days || 90)}-day half-life). ${num(o.alerts && o.alerts.single_owner)} single-owner and ${num(o.alerts && o.alerts.stale)} stale of ${num(o.subsystems)} subsystems. Bots and merges left out.`))),
+    h('ul', { className: 'ag-own' }, o.rows.map(r => h('li', { key: r.subsystem, 'data-ag-subsystem': r.subsystem },
+      h('span', { className: 'nm', title: `${r.subsystem}: ${num(r.authors)} authors, ${num(r.active_authors)} active this year` }, r.subsystem, h('small', null, r.top_owner ? `${r.top_owner} ${pct(r.top_share)}` : 'no owner')),
+      h('span', { className: 't', 'aria-hidden': true }, (r.owners || []).map((ow, j) => h('i', { key: ow.name, style: { width: `${Math.round((ow.share || 0) * 1000) / 10}%`, background: `color-mix(in oklab, var(--ag-seq) ${78 - j * 24}%, var(--ui-bg-card))` }, title: `${ow.name} ${pct(ow.share)}` }))),
+      h('span', { className: 'm' },
+        h('span', { className: 'ag-badge', title: 'the fewest authors holding half the decayed weight' }, `bus ${r.bus_factor}`),
+        r.days_since_touch != null ? h('span', { className: `ag-badge${r.days_since_touch > stale ? ' warn' : ''}`, title: `last touched ${num(r.days_since_touch)} day${r.days_since_touch === 1 ? '' : 's'} ago` }, `${num(r.days_since_touch)}d`) : null,
+        (r.alerts || []).map(a => alert(r, a)))))))
+}
+function ChangeRisk({ d }) {
+  const meta = d.change_risk && d.change_risk.commits
+  return h('section', { 'data-ag-view': 'risk', className: 'ag-risk', 'aria-label': 'Change risk' },
+    h(Coupling, { d }), h(Rework, { d, meta }), h(Quality, { d }), h(Ownership, { d }))
+}
+
+// ---------------------------------------------------------------------------- era window
+
+// Day totals for one stretch: what the KPI strip, the delta strip and a filtered page read.
+function spanStats(days, from, to) {
+  const s = { commits: 0, ins: 0, del: 0, active: 0, span: 0, k: KINDS.map(() => 0), streak: 0, longest: 0, quiet: 0, longestQuiet: 0, busy: null }
+  for (const day of days) {
+    if (day.d < from || day.d > to) continue
+    s.span++
+    s.commits += day.n || 0
+    s.ins += day.ins || 0
+    s.del += day.del || 0
+    KINDS.forEach((_, j) => { s.k[j] += (day.k || [])[j] || 0 })
+    if (day.n) { s.active++; s.streak++; s.quiet = 0; if (!s.busy || day.n > s.busy.n) s.busy = day } else { s.streak = 0; s.quiet++ }
+    s.longest = Math.max(s.longest, s.streak)
+    s.longestQuiet = Math.max(s.longestQuiet, s.quiet)
+  }
+  return s
+}
+// The dig read inside one era: the KPI strip and the headline then speak for that stretch.
+function scoped(d, win) {
+  if (!win) return d
+  const s = spanStats(d.days || [], win.from, win.to)
+  return { ...d, days: (d.days || []).filter(x => x.d >= win.from && x.d <= win.to), commit_count: s.commits, active_days: s.active, span_days: s.span,
+    longest_streak: s.longest, longest_gap: s.longestQuiet, busiest_day: s.busy || { d: win.from, n: 0 }, insertions: s.ins, deletions: s.del, kind_totals: s.k }
+}
+// An era against the one before it (the first era against the whole history): what makes a
+// filtered window a comparison rather than a crop. Arrows state direction; they do not judge.
+function EraDelta({ d, era, eraNo, multiYear }) {
+  const cs = d.clusters || [], cur = cs[era]
+  if (!cur) return null
+  const days = d.days || []
+  const now = spanStats(days, cur.start, cur.end)
+  const prior = era > 0 ? cs[era - 1] : null
+  const was = spanStats(days, prior ? prior.start : d.first, prior ? prior.end : d.last)
+  const perWeek = s => (s.commits / Math.max(1, s.span)) * 7
+  const share = (s, j) => (s.k[j] || 0) / Math.max(1, s.commits)
+  const perCommit = s => (s.ins + s.del) / Math.max(1, s.commits)
+  const cell = (label, value, before, fmt) => {
+    const rel = before ? (value - before) / before : null, up = value >= before
+    return h('div', { key: label, className: 'ag-dcell' }, h('small', null, label), h('b', null, fmt(value)),
+      h('span', { className: up ? 'up' : 'down', 'aria-label': `${up ? 'up' : 'down'} ${rel == null ? 'new in this era' : pctf(Math.abs(rel))} on ${prior ? 'the era before' : 'the whole history'}` },
+        `${up ? '▲' : '▼'} ${rel == null ? 'new' : pctf(Math.abs(rel))}`))
+  }
+  const name = eraNo[era] ? `Era ${eraNo[era]}` : 'Short burst'
+  return h('section', { className: 'ag-delta', 'data-ag-delta': String(era), 'aria-label': `${name} compared with ${prior ? 'the era before' : 'the whole history'}` },
+    h('div', { className: 'hd' }, h('b', null, name, cur.scope ? ` · ${cur.scope}` : ''), h('span', null, `${fmtRange(cur.start, cur.end, multiYear)} vs ${prior ? (eraNo[era - 1] ? `Era ${eraNo[era - 1]}` : 'the burst before') : 'the whole history'}`)),
+    cell('Commits / week', perWeek(now), perWeek(was), v => v.toFixed(1)),
+    cell('Fixes', share(now, 1), share(was, 1), pct),
+    cell('Features', share(now, 0), share(was, 0), pct),
+    cell('Lines / commit', perCommit(now), perCommit(was), v => num(Math.round(v))))
+}
+
 // ---------------------------------------------------------------------------- dig + page
 
 // Digger: idle → (no repo: hint) | posting → started (hands off to Page) | error.
@@ -1080,12 +1554,12 @@ function Digger({ ctx, repos, reposFault, onStarted, onBusyElsewhere, busy }) {
   const [err, setErr] = useState('')
   const [posting, setPosting] = useState(false)
   const sel = useRef(null)
-  const go = () => {
+  const go = delta => {
     if (posting) return
     if (!repo) { setErr('Pick a repo first.'); if (sel.current) sel.current.focus(); return }
     setErr('')
     setPosting(true)
-    ctx.rest('/dig', { method: 'POST', body: { repo } })
+    ctx.rest('/dig', { method: 'POST', body: { repo, delta } })
       .then(r => onStarted(r && r.project))
       .catch(e => {
         const m = String((e && e.message) || e)
@@ -1100,8 +1574,28 @@ function Digger({ ctx, repos, reposFault, onStarted, onBusyElsewhere, busy }) {
     h('select', { ref: sel, className: 'ag-select', value: repo, 'aria-label': 'Repository to dig', onChange: e => { setRepo(e.target.value); setErr('') }, disabled: !repos.length || busy },
       h('option', { value: '' }, repos.length ? 'Dig a repo…' : reposFault ? 'Listing repos… (retrying)' : 'No repos under your roots'),
       repos.map(r => h('option', { key: r.path, value: r.path, title: r.path }, r.name))),
-    h('button', { type: 'button', className: 'ag-btn pri', disabled: busy || !repos.length, onClick: go }, busy ? 'Digging…' : 'Dig'),
+    h('button', { type: 'button', className: 'ag-btn pri', disabled: busy || !repos.length, onClick: () => go(false) }, busy ? 'Digging…' : 'Dig'),
+    h('button', { type: 'button', className: 'ag-btn', disabled: busy || !repos.length, onClick: () => go(true) }, 'Dig what’s new'),
     err ? h('span', { className: 'ag-muted ag-err', role: 'alert' }, err) : null)
+}
+
+function DeltaPanel({ delta }) {
+  const [limit, setLimit] = useState(PAGE)
+  if (delta.seeded) return h('section', { className: 'ag-card' },
+    h('h3', null, 'Baseline saved'), h('p', null, 'The next delta dig will show what changed since this dig.'))
+  const counts = delta.commit_counts
+  const commits = delta.new_commits
+  const signals = delta.new_signals
+  return h('section', { className: 'ag-card' },
+    h('h3', null, 'What changed since the last dig'),
+    h('p', null, `${num(counts.code)} code commits · ${num(counts.merge)} merges · ${num(signals.length)} new signals`),
+    h('p', { className: 'ag-muted' }, delta.era_boundaries_changed ? 'Era boundaries changed.' : 'Era boundaries stayed the same.'),
+    commits.length ? h('details', null, h('summary', null, 'New commits'),
+      h('ul', null, commits.slice(0, limit).map(c => h('li', { key: c.hash },
+        `${c.kind}${c.scope ? ` (${c.scope})` : ''}: ${c.subject}`))),
+      commits.length > limit ? h('button', { type: 'button', className: 'ag-btn', onClick: () => setLimit(n => n + PAGE) }, 'Show more commits') : null) : null,
+    signals.length ? h('details', null, h('summary', null, 'New signals'),
+      h('ul', null, signals.map((s, i) => h('li', { key: i }, `${s.date || ''} ${s.type}: ${s.detail || ''}`)))) : null)
 }
 
 // A running dig lays down one deposit band per step; the current band pulses.
@@ -1141,7 +1635,7 @@ function Stalled({ st, onResume, onDismiss }) {
       h('button', { type: 'button', className: 'ag-btn', onClick: onDismiss, 'aria-label': 'Dismiss' }, 'Dismiss')))
 }
 
-function Ghost({ children }) {
+function Ghost({ ctx, children }) {
   const wave = (y0, a, p) => { let d = `M0,${y0}`; for (let x = 0; x <= 600; x += 20) d += `L${x},${(y0 + a * Math.sin(x / 70 + p)).toFixed(1)}`; return d }
   return h('div', { className: 'ag-ghost' },
     h('svg', { className: 'bg', viewBox: '0 0 600 120', preserveAspectRatio: 'none', 'aria-hidden': true },
@@ -1171,7 +1665,7 @@ function Provenance({ d, when }) {
     bits.filter(Boolean).join(' · '), isNaN(when) ? '' : ` · dug ${when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`)
 }
 
-// Story: the dig told in a few plain chapters (built by rules in __init__.py, no LLM).
+// Story: the dig told in a few plain chapters (built by rules in core.py, no LLM).
 // A chapter tied to an era lights that stretch of the strata on hover or focus.
 function Story({ d, hl, setHl }) {
   const rows = Array.isArray(d.story) ? d.story : []
@@ -1196,10 +1690,22 @@ function headline(d) {
   return `${num(d.commit_count)} commits over ${num(d.span_days)} days${d.merge_count ? `, plus ${num(d.merge_count)} merges` : ''}. ${mix}`
 }
 
+// The page's slice colours live in the browser's local storage; a page that cannot reach it
+// (a restricted frame) keeps the default for the session and never fails to draw.
+function safeStore() {
+  try { return typeof localStorage !== 'undefined' ? localStorage : null } catch { return null }
+}
+
 function Page({ ctx }) {
   const root = useRef(null)
   const mode = useMode(root)
-  const pal = PALETTE[mode]
+  const store = useMemo(safeStore, [])
+  const [palette, setPalette] = useState(() => loadPalette(store))
+  useEffect(() => { savePalette(store, palette) }, [palette, store])
+  const pal = useMemo(() => resolvePalette(mode, palette), [mode, palette])
+  // The era window: every chart and table is read inside it until it is cleared.
+  const [era, setEra] = useState(null)
+  const [colorsOpen, setColorsOpen] = useState(false)
   const [projects, setProjects] = useState({ loading: true, list: [] })
   const [repos, setRepos] = useState([])
   const [sel, setSel] = useState(() => { try { return ctx.storage.get('project', '') || '' } catch { return '' } })
@@ -1255,7 +1761,7 @@ function Page({ ctx }) {
 
   const withDig = projects.list.filter(p => p.has_dig)
   const current = withDig.find(p => p.project === sel) || withDig[0] || null
-  // Run lifecycle (backend owns the truth; see DIG_STATES in __init__.py):
+  // Run lifecycle (backend owns the truth; see DIG_STATES in core.py):
   //   none → running(step) → done | failed (failed+interrupted after a Hermes restart).
   // This page's own run wins; otherwise any running dig from the project list (another
   // tab, the CLI). A finished run's project is skipped until the list reloads, so a
@@ -1270,6 +1776,8 @@ function Page({ ctx }) {
     // Re-reading the same dig keeps it on screen (no flash); a different dig shows loading.
     setDig(prev => (prev && prev.project === current.project && !prev.fault && !prev.loading ? prev : { loading: true }))
     setHl(null)
+    setEra(null)
+    setColorsOpen(false)
     ctx.rest(`/dig?project=${encodeURIComponent(current.project)}`)
       .then(r => { if (n === seq.current) setDig(r) })
       .catch(e => { if (n === seq.current) setDig({ fault: String((e && e.message) || e) }) })
@@ -1305,6 +1813,17 @@ function Page({ ctx }) {
   }, [statusProject, runningProject, reloadKey])
 
   const choose = v => { setSel(v); try { ctx.storage.set('project', v) } catch { /* storage unavailable */ } }
+  // One Escape: the Colors popover first, then the era window.
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
+    const onKey = e => { if (e.key !== 'Escape') return; if (colorsOpen) setColorsOpen(false); else if (era != null) setEra(null) }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [colorsOpen, era])
+  const closeColors = useCallback(() => setColorsOpen(false), [])
+  const toggleColors = useCallback(() => setColorsOpen(o => !o), [])
+  // Choosing the era already shown clears the window; any other era becomes the window.
+  const pick = useCallback(i => setEra(e => (e === i ? null : i)), [])
   const started = (p, resumed) => { if (p) { setDismissed(''); setRun({ state: 'running', project: p, step: 0, label: resumed ? 'Resuming' : 'Starting', resumed }) } }
   const stop = () => ctx.rest('/cancel', { method: 'POST', body: { project: runningProject } })
     .then(() => setRun(r => (r && r.project === runningProject ? { ...r, cancelling: true } : r)))
@@ -1315,14 +1834,14 @@ function Page({ ctx }) {
   const resume = () => ctx.rest('/dig', { method: 'POST', body: { project: stalled.project, resume: true } })
     .then(r => { started(r && r.project, true); loadProjects() })
 
-  let body
+  let body, filterBar = []
   if (projects.fault) {
     body = h('div', { className: 'ag-empty' }, h('b', null, 'Could not reach the AG4TE backend.'), h('span', { className: 'ag-err' }, projects.fault),
       h('span', null, 'Enable the plugin in Hermes so its backend loads.'))
   } else if (projects.loading) {
     body = h('p', { className: 'ag-muted' }, 'Loading digs…')
   } else if (!current) {
-    body = h(Ghost, null, h(Glyph, { size: 40 }), h('b', null, 'Nothing dug yet.'),
+    body = h(Ghost, { ctx }, h(Mark, { ctx, size: 40 }), h('b', null, 'Nothing dug yet.'),
       h('span', null, 'Pick a repo above and press Dig. AG4TE reads its whole history and lays it down here as strata: every commit, by kind of work, era by era.'),
       repos.length || reposFault ? null : h('span', null, 'No git repos were found under your repo roots. Set ', h('code', null, 'plugins.ag4te.repo_roots'), ' in the Hermes config.'))
   } else if (!dig || dig.loading) {
@@ -1333,7 +1852,9 @@ function Page({ ctx }) {
     body = h('div', { className: 'ag-empty' }, h('b', null, 'That repo has no commits to read.'))
   } else {
     const d = dig
-    const pct = Math.round((d.active_days / Math.max(1, d.span_days)) * 100)
+    const win = windowOf(d, era)
+    const view = scoped(d, win)
+    const pct = Math.round((view.active_days / Math.max(1, view.span_days)) * 100)
     const multiYear = String(d.first).slice(0, 4) !== String(d.last).slice(0, 4)
     let k = 0
     const eraNo = (d.clusters || []).map(c => (c.commits >= eraMin(d) ? ++k : 0))
@@ -1341,38 +1862,47 @@ function Page({ ctx }) {
     body = [
       h('div', { key: 'lead', 'data-ag-view': 'overview', className: 'ag-lead ag-rise' },
         h('div', null,
-          h('h2', null, headline(d)),
-          h('p', { className: 'meta' }, `${d.project}${d.repo ? ` · ${d.repo}` : ''} · ${fmtDayY(d.first)} to ${fmtDayY(d.last)} · dug ${isNaN(when) ? 'recently' : when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`)),
-        h(Agate, { d, pal, eraNo, hl, setHl, multiYear })),
+          h('h2', null, headline(view)),
+          h('p', { className: 'meta' }, `${d.project}${d.repo ? ` · ${d.repo}` : ''} · ${fmtDayY(view.first)} to ${fmtDayY(view.last)} · dug ${isNaN(when) ? 'recently' : when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`)),
+        h(Agate, { d, pal, eraNo, hl, setHl, multiYear, onPick: pick })),
       h('div', { key: 'kpi', className: 'ag-kpis' },
-        h('div', { className: 'lead' }, h('small', null, 'Commits'), h('span', null, num(d.commit_count)), h(Spark, { d, label: 'Commits per week' })),
-        h('div', null, h('small', null, 'Active days'), h('span', null, num(d.active_days)), h('em', null, `${pct}%`), h(Spark, { d, pick: b => b.act, label: 'Active days per week' })),
-        h('div', null, h('small', null, 'Longest streak'), h('span', null, d.longest_streak), h('em', null, 'days')),
-        h('div', null, h('small', null, 'Longest quiet'), h('span', null, d.longest_gap), h('em', null, 'days')),
-        h('div', { title: fmtDayY(d.busiest_day.d) }, h('small', null, 'Busiest day'), h('span', null, d.busiest_day.n), h('em', null, fmtDay(d.busiest_day.d))),
-        h('div', null, h('small', null, 'Lines'), h('span', { className: 'ag-add' }, `+${short(d.insertions)}`), h('em', { className: 'ag-del' }, `−${short(d.deletions)}`), h(Spark, { d, pick: b => b.ins + b.del, label: 'Lines changed per week' }))),
+        h('div', { className: 'lead' }, h('small', null, 'Commits'), h('span', null, num(view.commit_count)), h(Spark, { d: view, label: 'Commits per week' })),
+        h('div', null, h('small', null, 'Active days'), h('span', null, num(view.active_days)), h('em', null, `${pct}%`), h(Spark, { d: view, pick: b => b.act, label: 'Active days per week' })),
+        h('div', null, h('small', null, 'Longest streak'), h('span', null, view.longest_streak), h('em', null, 'days')),
+        h('div', null, h('small', null, 'Longest quiet'), h('span', null, view.longest_gap), h('em', null, 'days')),
+        h('div', { title: fmtDayY(view.busiest_day.d) }, h('small', null, 'Busiest day'), h('span', null, view.busiest_day.n), h('em', null, fmtDay(view.busiest_day.d))),
+        h('div', null, h('small', null, 'Lines'), h('span', { className: 'ag-add' }, `+${short(view.insertions)}`), h('em', { className: 'ag-del' }, `−${short(view.deletions)}`), h(Spark, { d: view, pick: b => b.ins + b.del, label: 'Lines changed per week' }))),
       h(Story, { key: 'story', d, hl, setHl }),
-      h(Strata, { key: 'strata', d, pal, eraNo, hl, setHl, multiYear, sig, setSig }),
-      h('div', { key: 'g2', className: 'ag-grid2' }, h(Rhythm, { d }), h(Churn, { d })),
-      h('div', { key: 'g3', className: 'ag-grid3' }, h(Practices, { d }), h(Turning, { d, sig, setSig, multiYear }), h('div', { className: 'ag-stack' }, h(People, { d }), h(Load, { d }))),
+      h(Strata, { key: 'strata', d, pal, eraNo, hl, setHl, multiYear, sig, setSig, win, onPick: pick }),
+      h('div', { key: 'g2', className: 'ag-grid2' }, h(Rhythm, { d, win }), h(Churn, { d, win })),
+      h(ChangeRisk, { key: 'risk', d }),
+      h('div', { key: 'g3', className: 'ag-grid3' }, h(Practices, { d }), h(Turning, { d, sig, setSig, multiYear, win, onPick: pick }), h('div', { className: 'ag-stack' }, h(People, { d }), h(Load, { d }))),
       (d.paths || []).length || (d.releases || []).length ? h('div', { key: 'g4', className: 'ag-grid2' }, h(Files, { d }), h(Releases, { d, multiYear, target: target && target.view === 'releases' ? target : null })) : null,
-      h(Commits, { key: 'commits', d, pal, eraNo, hl, setHl, target }),
+      h(Commits, { key: 'commits', d, pal, eraNo, hl, setHl, target, win }),
       h(Provenance, { key: 'prov', d, when })
     ]
+    filterBar = win ? [
+      h('div', { key: 'pill', className: 'ag-filter', role: 'group', 'aria-label': 'Page filter', 'data-ag-filter': String(win.era) },
+        h('span', null, 'Showing only ', h('b', null, eraNo[win.era] ? `Era ${eraNo[win.era]}` : 'this short burst'), ' · ', fmtRange(win.from, win.to, multiYear)),
+        h('button', { type: 'button', className: 'ag-chip', onClick: () => setEra(null), 'aria-label': 'Clear filter' }, 'Clear filter', h('span', { 'aria-hidden': true }, ' ×'))),
+      h(EraDelta, { key: 'delta', d, era: win.era, eraNo, multiYear })] : []
   }
 
   const style = { '--ag-seq': mode === 'dark' ? '#8b61e3' : '#7544cd' }
   return h('div', { className: 'ag', ref: root, style },
     h('main', { className: 'ag-main' },
       h('div', { className: 'ag-head' },
-        h('div', { className: 'ag-brand' }, h(Glyph), h('b', null, 'AG4TE'), h('span', null, 'git archaeology')),
+        h('div', { className: 'ag-brand' }, h(Mark, { ctx }), h('b', null, 'AG4TE'), h('span', null, 'git archaeology'),
+          h(Colors, { mode, palette, open: colorsOpen, onToggle: toggleColors, onClose: closeColors,
+            onPreset: id => setPalette(p => withPreset(p, id)), onOverride: (m, k, hex) => setPalette(p => withOverride(p, m, k, hex)), onReset: () => setPalette(clearOverrides) })),
         withDig.length ? h('select', { className: 'ag-select', value: current ? current.project : '', 'aria-label': 'Dig to show', onChange: e => choose(e.target.value) },
           withDig.map(p => h('option', { key: p.project, value: p.project }, `${p.project} · ${num(p.commit_count)} commits`))) : null,
         h(Digger, { ctx, repos, reposFault, onStarted: started, onBusyElsewhere: () => { setRun(null); loadProjects() }, busy: !!runningProject })),
       runningProject ? h(Progress, { st: run && run.project === runningProject ? run : { state: 'running', project: runningProject, label: 'Checking…' }, pal, onStop: stop }) : null,
       stalled && dismissed !== `${stalled.project}:${stalled.state}` ? h(Stalled, { st: stalled, onResume: resume, onDismiss: () => setDismissed(`${stalled.project}:${stalled.state}`) }) : null,
       run && run.state === 'done' && (run.warnings || []).length ? h('p', { className: 'ag-muted' }, `Finished with notes: ${run.warnings.join(' · ')}`) : null,
-      body))
+      dig && dig.delta ? h(DeltaPanel, { key: `${dig.project}:${dig.generated_at}`, delta: dig.delta }) : null,
+      ...filterBar, body))
 }
 
 

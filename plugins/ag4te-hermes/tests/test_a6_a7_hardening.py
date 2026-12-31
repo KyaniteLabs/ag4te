@@ -51,16 +51,8 @@ def test_status_comes_from_the_exception_type_not_its_words(monkeypatch):
 
 
 def test_the_plugin_raises_the_typed_busy_error():
-    mod = _load("hermes_plugins.ag4te_a6", "__init__.py")
+    mod = _load("hermes_plugins.ag4te_a6", "core.py")
     assert issubclass(mod.DigBusyError, mod.DigError)
-
-
-def test_every_tool_schema_property_has_a_description():
-    mod = _load("hermes_plugins.ag4te_a7", "__init__.py")
-    props = mod.TOOL_SCHEMA["parameters"]["properties"]
-    assert props
-    missing = [k for k, v in props.items() if not str(v.get("description") or "").strip()]
-    assert not missing, f"properties without a description: {missing}"
 
 
 def _fake_hermes_cli(monkeypatch, with_loader):

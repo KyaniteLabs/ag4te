@@ -138,7 +138,7 @@ def test_plugin_and_framework_classify_alike():
 
     from archaeology.classifiers import work_kind
 
-    src = Path(__file__).resolve().parents[1] / "plugins" / "ag4te-hermes" / "__init__.py"
+    src = Path(__file__).resolve().parents[1] / "plugins" / "ag4te-hermes" / "core.py"
     text = src.read_text()
 
     def block(s):

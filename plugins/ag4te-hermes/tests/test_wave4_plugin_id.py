@@ -27,13 +27,13 @@ def _renamed_copy(tmp_path, new_name):
 
 
 def test_shipped_manifest_still_gives_ag4te():
-    assert _load("ag4te_w4_id_a", PKG / "__init__.py").PLUGIN_NAME == "ag4te"
+    assert _load("ag4te_w4_id_a", PKG / "core.py").PLUGIN_NAME == "ag4te"
     assert _load("ag4te_w4_id_b", PKG / "dashboard" / "plugin_api.py").PLUGIN_ID == "ag4te"
 
 
 def test_id_follows_the_manifest_name(tmp_path):
     dst = _renamed_copy(tmp_path, "ag4te-alias")
-    mod = _load("ag4te_w4_id_c", dst / "__init__.py")
+    mod = _load("ag4te_w4_id_c", dst / "core.py")
     api = _load("ag4te_w4_id_d", dst / "dashboard" / "plugin_api.py")
     assert mod.PLUGIN_NAME == "ag4te-alias"
     assert api.PLUGIN_ID == "ag4te-alias"
@@ -43,4 +43,4 @@ def test_id_follows_the_manifest_name(tmp_path):
 def test_missing_manifest_falls_back_to_ag4te(tmp_path):
     dst = _renamed_copy(tmp_path, "x")
     (dst / "plugin.yaml").unlink()
-    assert _load("ag4te_w4_id_e", dst / "__init__.py").PLUGIN_NAME == "ag4te"
+    assert _load("ag4te_w4_id_e", dst / "core.py").PLUGIN_NAME == "ag4te"
