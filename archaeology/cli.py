@@ -16,6 +16,7 @@ from .analysis_runner import (
 )
 from .classifiers.era_detector import detect_signals
 from .extractors.git import extract_git_log, extract_git_log_with_stats, repository_coverage
+from .hotspots import DEFAULT_MAX_COMMITS, MAX_COMMIT_FILES, MIN_CO_CHANGES, MIN_COUPLING
 
 
 def _run_child(cmd, **kwargs):
@@ -375,14 +376,277 @@ def signals(project_name, config_path, min_gap_days, verbose):
 
 
 @main.command()
+@click.argument("repo_path")
+@click.option("--delta", "baseline_project", required=True, help="Project holding the baseline")
+@click.option("--roll", is_flag=True, help="Advance the baseline after a successful dig")
+def dig(repo_path, baseline_project, roll):
+    """Report what changed in a local Git repository since a baseline dig."""
+    from .delta import run_delta
+    from .pipeline import PipelineError
+
+    try:
+        output, result = run_delta(repo_path, baseline_project, roll=roll)
+    except (KeyError, OSError, RuntimeError, ValueError, PipelineError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(
+        f"{len(result['new_commits'])} new commits, {len(result['new_signals'])} new signals"
+    )
+    click.echo(f"Delta report: {output}")
+
+
+# ---- change risk (archaeology.hotspots): shared options for both verbs
+
+
+def _history_option(fn):
+    return click.option(
+        "--history",
+        type=click.Choice(["head", "all"]),
+        default="head",
+        show_default=True,
+        help="head reads the current branch; all reads every local ref.",
+    )(fn)
+
+
+def _identity_map_option(fn):
+    return click.option(
+        "--identity-map",
+        type=click.Path(exists=True, dir_okay=False),
+        help=(
+            "identity_map.json with aliases, agent_identities, bot_identities and classes; "
+            "without it only DevArch's built-in rules apply (mailmap, [bot] accounts)."
+        ),
+    )(fn)
+
+
+def _bot_option(fn):
+    return click.option(
+        "--bot",
+        "bots",
+        multiple=True,
+        help="Extra bot or service account: name or email, * wildcards, comma separated. Repeatable.",
+    )(fn)
+
+
+def _max_commits_option(fn):
+    return click.option(
+        "--max-commits",
+        type=int,
+        default=DEFAULT_MAX_COMMITS,
+        show_default=True,
+        help="Read only this many of the most recent commits.",
+    )(fn)
+
+
+def _split_patterns(values) -> list:
+    return [v for raw in values for v in str(raw).split(",") if v.strip()]
+
+
+def _resolve_repo(repo_path):
+    """A local repository path, checked the way ``mine`` checks it, resolved for git."""
+    from .pipeline import PipelineError, require_git_repo
+
+    if not os.path.isdir(os.path.expanduser(repo_path)):
+        raise click.ClickException(f"Repository not found: {repo_path}")
+    try:
+        require_git_repo(repo_path)
+    except (PipelineError, RuntimeError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    return str(Path(repo_path).expanduser().resolve())
+
+
+def _counts_line(stats):
+    return (
+        f"{stats['considered']} commits considered; {stats['merges']} merge"
+        f"{'' if stats['merges'] == 1 else 's'} and {stats['mega_commits_excluded']} sweep"
+        f"{'' if stats['mega_commits_excluded'] == 1 else 's'} left out; "
+        f"{stats['noise_paths_excluded']} lockfile or generated path"
+        f"{'' if stats['noise_paths_excluded'] == 1 else 's'} ignored."
+    )
+
+
+@main.command("blast-radius")
+@click.option("--repo", "repo_path", required=True, help="Local Git repository to read")
+@click.argument("paths", nargs=-1)
+@click.option("--json", "as_json", is_flag=True, help="Print the full result as JSON")
+@click.option(
+    "--min-co-changes",
+    type=int,
+    default=MIN_CO_CHANGES,
+    show_default=True,
+    help="Fewest commits two files must share before they count as coupled.",
+)
+@click.option(
+    "--min-coupling",
+    type=float,
+    default=MIN_COUPLING,
+    show_default=True,
+    help="Lowest coupling to list: co-changes over the anchor file's commits.",
+)
+@click.option(
+    "--max-commit-files",
+    type=int,
+    default=MAX_COMMIT_FILES,
+    show_default=True,
+    help="Commits touching more files than this are sweeps and are left out.",
+)
+@_history_option
+@_identity_map_option
+@_bot_option
+@_max_commits_option
+def blast_radius(
+    repo_path,
+    paths,
+    as_json,
+    min_co_changes,
+    min_coupling,
+    max_commit_files,
+    history,
+    identity_map,
+    bots,
+    max_commits,
+):
+    """List the files that change with the given files, and their test and doc companions.
+
+    Coupling is directional: co_changes / commits(anchor), the share of the anchor's
+    commits that also change the other file. Lockfiles, build output, merges and sweeps
+    are left out. Put paths after -- when they start with a dash.
+    """
+    from .hotspots import blast_radius as measure
+    from .hotspots import load_identity_map
+
+    try:
+        repo = _resolve_repo(repo_path)
+        result = measure(
+            repo,
+            paths,
+            min_co=min_co_changes,
+            min_coupling=min_coupling,
+            max_commit_files=max_commit_files,
+            history=history,
+            max_commits=max_commits,
+            identity_map=load_identity_map(identity_map),
+            bots=_split_patterns(bots),
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(json.dumps(result, indent=2))
+        return
+    click.echo(_counts_line(result["commits"]))
+    click.echo(f"Coupling: at least {min_co_changes} shared commits and {min_coupling:.0%}.")
+    for anchor in result["anchors"]:
+        if anchor["path"] is None:
+            click.echo(f"No tracked file matches {anchor['pattern']!r}.")
+            continue
+        click.echo(f"{anchor['path']}  ({anchor['commits']} commits)")
+        if not anchor["coupled"]:
+            click.echo("  no file is coupled at these thresholds")
+        for row in anchor["coupled"]:
+            share = f"{row['coupling']:.0%}"
+            click.echo(f"  {share:>4}  {row['co_changes']}x  {row['path']}  ({row['role']})")
+    if not paths:
+        click.echo("Strongest pairs in the repository:")
+        for row in result["top_pairs"] or ("none at these thresholds",):
+            click.echo(
+                row
+                if isinstance(row, str)
+                else f"  {row['coupling']:.0%}  {row['co_changes']}x  {row['a']}  <->  {row['b']}"
+            )
+
+
+@main.command("hotspots")
+@click.option("--repo", "repo_path", required=True, help="Local Git repository to read")
+@click.option("--json", "as_json", is_flag=True, help="Print the full result as JSON")
+@click.option(
+    "--max-commit-files",
+    type=int,
+    default=MAX_COMMIT_FILES,
+    show_default=True,
+    help="Commits touching more files than this are sweeps and are left out.",
+)
+@click.option("--as-of", help="ISO 8601 moment the ownership decay is measured at (default: now)")
+@_history_option
+@_identity_map_option
+@_bot_option
+@_max_commits_option
+def hotspots(repo_path, as_json, max_commit_files, as_of, history, identity_map, bots, max_commits):
+    """Map change risk: coupling, rework, contributor quality and ownership.
+
+    Deterministic: git history only, no model or network. --json carries every input
+    each score rests on. --as-of fixes the moment ownership decay is measured at.
+    """
+    from .hotspots import hotspots as measure
+    from .hotspots import load_identity_map
+
+    try:
+        repo = _resolve_repo(repo_path)
+        result = measure(
+            repo,
+            history=history,
+            max_commits=max_commits,
+            identity_map=load_identity_map(identity_map),
+            bots=_split_patterns(bots),
+            as_of=as_of,
+            max_commit_files=max_commit_files,
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    if as_json:
+        click.echo(json.dumps(result, indent=2))
+        return
+    click.echo(_counts_line(result["commits"]))
+    click.echo(f"Identity basis: {result['identity_basis']}. As of {result['as_of']}.")
+    coupling, risk, quality, ownership = (
+        result["coupling"],
+        result["rework_risk"],
+        result["contributor_quality"],
+        result["ownership_risk"],
+    )
+    click.echo(
+        f"Coupling: {coupling['pairs_total']} pair{'' if coupling['pairs_total'] == 1 else 's'} over {coupling['files']} files."
+    )
+    for row in coupling["pairs"][:5]:
+        click.echo(f"  {row['coupling']:.0%}  {row['co_changes']}x  {row['a']}  <->  {row['b']}")
+    click.echo(f"Rework risk: top {len(risk['files'])} of {risk['sample_size']} files.")
+    for row in risk["files"][:5]:
+        click.echo(
+            f"  {row['risk_score']:.3f}  {row['path']}  {row['lines_changed']} lines,"
+            f" {row['fix_density']:.0%} fixes, {row['rework_14d_rate']:.0%} rework"
+        )
+    for name in ("people", "agents", "bots"):
+        row = quality[name]
+        if not row["n"]:
+            click.echo(f"{name.capitalize()}: no commits with tracked files (n=0).")
+            continue
+        click.echo(
+            f"{name.capitalize()}: n={row['n']}  rework 72h {row['rework_72h_rate']:.0%}"
+            f" (fix {row['fix_72h_rate']:.0%})  median {row['median_change_size']} lines"
+            f"  tests {row['test_touch_ratio']:.0%}"
+        )
+    repo_row = ownership["repository"]
+    click.echo(
+        f"Ownership: bus factor {repo_row['bus_factor']}, top {repo_row['top_owner']}"
+        f" {repo_row['top_share']:.0%}; {ownership['alerts']['single_owner']} single-owner and"
+        f" {ownership['alerts']['stale']} stale subsystems."
+    )
+    for row in ownership["rows"]:
+        flags = ", ".join(row["alerts"]) or "ok"
+        click.echo(
+            f"  {row['subsystem']}  bus {row['bus_factor']}  {row['top_owner']} "
+            f"{row['top_share']:.0%}  {row['days_since_touch']}d  [{flags}]"
+        )
+
+
+@main.command()
 @click.argument("project_name")
 @click.option("--sessions-dir", help="Directory containing .jsonl session files")
 @click.option("--project-slug", help="Only scan this Claude Code project folder")
 @click.option("--include-subagents", is_flag=True, help="Include subagent sessions")
 @click.option("--all-projects", is_flag=True, help="Scan all Claude Code projects")
+@click.option("--since", help="Include files modified since this ISO 8601 timestamp with offset")
 @click.option("--verbose", "-v", is_flag=True)
 def extract_sessions(
-    project_name, sessions_dir, project_slug, include_subagents, all_projects, verbose
+    project_name, sessions_dir, project_slug, include_subagents, all_projects, since, verbose
 ):
     """Extract Claude Code session data."""
     project_dir = _project_dir(project_name)
@@ -391,6 +655,8 @@ def extract_sessions(
     cmd = [sys.executable, "-m", "archaeology.extractors.sessions", f"--output={output_path}"]
     if sessions_dir:
         cmd.append(f"--sessions-dir={sessions_dir}")
+    if since is not None:
+        cmd.append(f"--since={since}")
     if project_slug:
         cmd.append(f"--project-slug={project_slug}")
     if include_subagents:
