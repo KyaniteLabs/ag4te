@@ -96,7 +96,7 @@ function build() {
   const dig = {
     project: 'atlas-cli', repo: 'atlas-cli', kinds: KINDS,
     manifest: { schema_version: 2, source: 'git', head_sha: '7c1e2a9f4b6d8e03a5c7b9d1f2e4a6c8b0d2f4a6', ref: 'main', history: 'head', mailmap: false,
-      devarch_pin: '2de71cefc7779b0883cd81bc400dbf3f07185874', time_zone: 'UTC', warnings: [],
+      devarch_pin: 'b2ac067acefbb752a6af5c93fa857256a2768c11', time_zone: 'UTC', warnings: [],
       thresholds: { quiet_gap_days: 3, signal_merge_days: 7, era_min_commits: 10, max_commits_listed: 4000 }, config_hash: '9f2c4b1e' },
     thresholds: { quiet_gap_days: 3, signal_merge_days: 7, era_min_commits: 10, max_commits_listed: 4000 },
     generated_at: '2026-04-01T09:12:00+00:00', has_line_stats: true, has_paths: true,

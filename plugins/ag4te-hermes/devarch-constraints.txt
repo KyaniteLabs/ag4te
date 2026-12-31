@@ -1,10 +1,10 @@
 # Version pins for DevArch's dependency closure (click, sqlite-utils, datasette and everything they pull in).
-# DevArch commit: 2de71cefc7779b0883cd81bc400dbf3f07185874 (DEVARCH_PIN in core.py)
+# DevArch commit: b2ac067acefbb752a6af5c93fa857256a2768c11 (DEVARCH_PIN in core.py)
 # Generated with uv 0.11.13:
 #   echo "devarch-framework @ git+https://github.com/KyaniteLabs/ag4te@<DEVARCH_PIN>" > in.txt
 #   uv pip compile in.txt --universal --python-version 3.10 --no-header --no-annotate
 # (then delete the devarch-framework line). Python >= 3.10, all platforms (environment markers).
-# 2de71ce adds no dependency (same setup.py as cbef411): re-resolved with uv 0.10.2, identical pins.
+# b2ac067 adds no dependency (same setup.py as 2de71ce/cbef411): identical pins.
 # Used as: uvx --constraints <this file> --from git+...@<DEVARCH_PIN> devarch
 # Versions only: uvx has no --require-hashes, and hashes in a constraints file are not checked.
 aiofiles==25.1.0
