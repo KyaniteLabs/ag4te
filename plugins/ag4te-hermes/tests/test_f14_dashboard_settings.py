@@ -4,6 +4,7 @@ import importlib.util
 import sys
 import types
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +20,7 @@ def _load_api(name):
 
 @pytest.fixture
 def clean_modules(monkeypatch):
-    target = (PKG / "__init__.py").resolve()
+    target = (PKG / "core.py").resolve()
     for name, mod in list(sys.modules.items()):  # other test files import their own copies
         f = getattr(mod, "__file__", None)
         if name in ("ag4te", "hermes_plugins.ag4te", "plugins.ag4te", "_ag4te_private") or (
@@ -75,15 +76,18 @@ def test_unreadable_host_config_fails_loudly_not_silently_to_defaults(monkeypatc
 
 
 def test_registered_plugin_module_is_preferred_over_a_private_copy(monkeypatch, clean_modules):
-    spec = importlib.util.spec_from_file_location("hermes_plugins.ag4te", PKG / "__init__.py")
+    spec = importlib.util.spec_from_file_location("hermes_plugins.ag4te", PKG / "core.py")
     live = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(live)
 
-    class Ctx:
-        def get_config(self, key, default=None):
-            return 41 if key == "timeout_seconds" else default
-
-    live._ctx = Ctx()
+    # Bound services that are not the dashboard's own stand-in mean Hermes activated it.
+    live.bind(
+        SimpleNamespace(
+            settings=SimpleNamespace(
+                get=lambda key, default=None: 41 if key == "timeout_seconds" else default
+            )
+        )
+    )
     monkeypatch.setitem(sys.modules, "hermes_plugins.ag4te", live)
     api = _load_api("ag4te_api_f14_c")
     assert api._plugin() is live

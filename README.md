@@ -17,7 +17,7 @@
 hermes plugins install ag4te
 ```
 
-That one line installs AG4TE as a [Hermes](https://github.com/NousResearch/hermes-agent) plugin from the catalog (Hermes `>= 0.21.6`); answer the enable prompt, or run `hermes plugins enable ag4te` afterwards. Want only the `devarch` command line? `pipx install "git+https://github.com/KyaniteLabs/ag4te.git"`, see [Installation](#installation).
+That one line installs AG4TE as a [Hermes](https://github.com/NousResearch/hermes-agent) plugin from the catalog (Hermes `>= 1.1.0`; an older Hermes keeps AG4TE `0.2.0`); answer the enable prompt, or run `hermes plugins enable ag4te` afterwards. Want only the `devarch` command line? `pipx install "git+https://github.com/KyaniteLabs/ag4te.git"`, see [Installation](#installation).
 
 DevArch treats your git history as structured data. It extracts commits into a queryable SQLite database, runs heuristic signal detection (gaps, velocity shifts, author changes), executes specialized analysis vectors, and generates interactive HTML visualizations and markdown reports. Built for engineers, researchers, and AI agents that need to understand how a codebase evolved.
 
@@ -134,6 +134,25 @@ devarch audit my-project
 devarch audit my-project --fail-on MEDIUM
 ```
 
+## See what changed since the last dig
+
+Run `devarch dig /path/to/repo --delta my-project --roll` to use a completed mine as a baseline or save your first baseline. Subsequent runs report new and merge commits, new signals, and changes to the measured era boundaries in `projects/my-project/data/latest.json`. Omit `--roll` to compare repeatedly against the same baseline. A successful rolling dig advances the baseline without overwriting the original mining artifacts.
+
+Use `devarch extract-sessions my-project --sessions-dir /path/to/sessions --since 2025-01-01T00:00:00Z` to extract only session files modified at or after a timestamp.
+
+## Change risk: coupling, rework, contributors, ownership
+
+`devarch hotspots --repo /path/to/repo --json` reads one repository's history once and returns four deterministic readings, each with every input its scores rest on (git only: no model, no network):
+
+- **`coupling`**: file pairs that change together. Coupling is directional, `co_changes / commits(a)`, the share of `a`'s commits that also change `b`. A pair is listed when it shares at least 3 commits and reaches 40% in either direction.
+- **`rework_risk`**: files ranked by `churn_norm × fix_density × rework_14d_rate` (lines changed as a share of the busiest file, the share of commits that are fixes or reverts, and the share that re-touch the file within 14 days), with axis bounds for a quadrant view.
+- **`contributor_quality`**: people, agents and bots side by side on `rework_72h_rate` (a touched file changed again within 72 hours by a later non-merge, non-bot commit), median change size and `test_touch_ratio`, each with its sample `n` (`null` when `n` is 0); named agents come only from `Co-authored-by` and `Generated-By` trailers.
+- **`ownership_risk`**: per top-level subsystem, author weight decayed with a 90-day half-life (`0.5 ** (age_days / 90)`), `bus_factor` (the fewest authors holding half the weight), `days_since_touch`, and `single-owner` / `stale` (untouched for more than 90 days) alerts.
+
+Merges and sweeps (commits touching more than `--max-commit-files` files, default 50) are left out and counted, as are lockfiles, minified bundles, source maps and build output. Authors are merged by `.mailmap` and shared email; pass `--identity-map` (an `identity_map.json` with `aliases`, `agent_identities`, plus `bot_identities` and `classes`) to apply your own classification. `--as-of` fixes the moment the ownership decay is measured at.
+
+`devarch blast-radius --repo /path/to/repo <file-or-glob>… [--json]` lists the files that change with the given files, ranked by coupling, with their test and doc companions. Thresholds move with `--min-co-changes`, `--min-coupling` and `--max-commit-files`.
+
 ## CLI Commands
 
 ### Project Management
@@ -142,12 +161,17 @@ devarch audit my-project --fail-on MEDIUM
 
 ### Data Extraction
 - `devarch mine <repo-path> --project <name>` -- Extract git history
+- `devarch dig <repo-path> --delta <name> [--roll]` -- Compare against a local baseline
 - `devarch build-db <project>` -- Build SQLite database from mined data
 - `devarch ingest-pipeline <project> --logs-dir <path>` -- Ingest GitHub Actions logs
 
 ### Signal Detection
 - `devarch signals <project> [--config] [--min-gap-days]` -- Run signal detection heuristics
-- `devarch extract-sessions <project> --sessions-dir <path>` -- Extract coding sessions recursively. By default it selects the configured `repo_path`; if unknown, provide `--project-slug=<slug>`. Use `--all-projects` to scan all projects, or `--include-subagents` to include subagent sessions. The command fails if it finds no session files. Session headers show human and agent messages and filtered harness entries; SDK and subagent prompts are not counted as human. The `sdk` and `sdk-cli` entrypoints are agent-driven; interactive, missing, and unknown entrypoints are treated as human unless the file is under `subagents`.
+- `devarch extract-sessions <project> --sessions-dir <path> [--since <timestamp>]` -- Extract coding sessions recursively. By default it selects the configured `repo_path`; if unknown, provide `--project-slug=<slug>`. Use `--all-projects` to scan all projects, or `--include-subagents` to include subagent sessions. `--since` reads only session files modified at or after an ISO 8601 timestamp with an offset. The command fails if it finds no session files. Session headers show human and agent messages and filtered harness entries; SDK and subagent prompts are not counted as human. The `sdk` and `sdk-cli` entrypoints are agent-driven; interactive, missing, and unknown entrypoints are treated as human unless the file is under `subagents`.
+
+### Change Risk
+- `devarch hotspots --repo <path> [--json] [--as-of <iso>] [--identity-map <file>] [--history head|all]` -- Change coupling, rework risk, contributor quality (people, agents, bots) and ownership decay with bus factor, each with its inputs and sample sizes
+- `devarch blast-radius --repo <path> <file-or-glob>… [--json] [--min-co-changes 3] [--min-coupling 0.40] [--max-commit-files 50]` -- Files that change with the given files, ranked by directional coupling, with test and doc companions
 
 ### Analysis
 - `devarch analyze <project> [--vector] [--prompts]` -- Run analysis vectors

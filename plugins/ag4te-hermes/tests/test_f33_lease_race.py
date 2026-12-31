@@ -15,7 +15,7 @@ ROUNDS = 100
 CHILD = r"""
 import importlib.util, sys, time, os
 pkg, base, t0, rounds, label = sys.argv[1], sys.argv[2], float(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
-spec = importlib.util.spec_from_file_location("ag4te_f33_child", os.path.join(pkg, "__init__.py"))
+spec = importlib.util.spec_from_file_location("ag4te_f33_child", os.path.join(pkg, "core.py"))
 ag = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ag)
 _orig = ag.read_lease

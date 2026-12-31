@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 PKG = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("ag4te_f11_under_test", PKG / "__init__.py")
+spec = importlib.util.spec_from_file_location("ag4te_f11_under_test", PKG / "core.py")
 ag = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ag)
 

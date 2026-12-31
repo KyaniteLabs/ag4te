@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 PKG = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("ag4te_round8_test", PKG / "__init__.py")
+spec = importlib.util.spec_from_file_location("ag4te_round8_test", PKG / "core.py")
 ag = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ag)
 
@@ -52,9 +52,7 @@ def _git_repo(path):
 
 
 def _reloaded_plugin():
-    fresh_spec = importlib.util.spec_from_file_location(
-        "ag4te_round8_reloaded", PKG / "__init__.py"
-    )
+    fresh_spec = importlib.util.spec_from_file_location("ag4te_round8_reloaded", PKG / "core.py")
     fresh = importlib.util.module_from_spec(fresh_spec)
     fresh_spec.loader.exec_module(fresh)
     return fresh

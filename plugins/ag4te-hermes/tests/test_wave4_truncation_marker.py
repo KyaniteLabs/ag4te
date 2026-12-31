@@ -11,20 +11,19 @@ def _dig(monkeypatch, name, summary="ok"):
     monkeypatch.setattr(ag, "validate_project", lambda p: p)
     monkeypatch.setattr(ag, "load_dig", lambda p: {"authors": [{"name": name}], "kinds": []})
     monkeypatch.setattr(ag, "brief", lambda d: summary)
-    monkeypatch.setattr(ag, "_on_gateway", lambda: False)
 
 
 def test_a_path_of_a_few_hundred_characters_is_not_cut(monkeypatch):
     path = "src/" + "a/" * 120 + "file.py"  # 250 characters: a real deep path
     _dig(monkeypatch, path)
-    out = json.loads(ag._tool({"project": "demo", "detail": "full"}))
+    out = json.loads(ag.dig_tool({"project": "demo", "detail": "full"}, chat=False))
     assert out["authors"][0]["name"] == path
 
 
 def test_brief_cut_names_the_count_and_how_to_get_more(monkeypatch):
     long = "A" * 3000
     _dig(monkeypatch, "x", summary=long)
-    out = json.loads(ag._tool({"project": "demo"}))
+    out = json.loads(ag.dig_tool({"project": "demo"}, chat=False))
     body = out["summary"]
     m = re.search(r"…\((\d+) more chars; ask with detail: full\)", body)
     assert m, body
@@ -35,7 +34,9 @@ def test_brief_cut_names_the_count_and_how_to_get_more(monkeypatch):
 
 def test_full_cut_does_not_point_at_detail_full(monkeypatch):
     _dig(monkeypatch, "B" * 5000)
-    name = json.loads(ag._tool({"project": "demo", "detail": "full"}))["authors"][0]["name"]
+    name = json.loads(ag.dig_tool({"project": "demo", "detail": "full"}, chat=False))["authors"][0][
+        "name"
+    ]
     m = re.search(r"…\((\d+) more chars cut\)$", name)
     assert m and "detail" not in name
     assert len(name) <= ag.TOOL_TEXT_CAP_FULL

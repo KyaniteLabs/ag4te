@@ -6,7 +6,7 @@ import shlex
 from pathlib import Path
 
 PKG = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("ag4te_lf3_under_test", PKG / "__init__.py")
+spec = importlib.util.spec_from_file_location("ag4te_lf3_under_test", PKG / "core.py")
 ag = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ag)
 
@@ -36,3 +36,8 @@ def test_constraints_pin_every_package_exactly_for_this_devarch_commit():
 
 def test_every_default_setting_still_parses():
     shlex.split(ag.DEFAULTS["devarch_command"])
+
+
+def test_readme_names_the_pinned_commit():
+    # The README states the pin in prose; it must move when DEVARCH_PIN does.
+    assert ag.DEVARCH_PIN in (PKG / "README.md").read_text(encoding="utf-8")

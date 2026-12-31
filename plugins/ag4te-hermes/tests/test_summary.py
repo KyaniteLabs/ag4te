@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 PKG = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("ag4te_under_test", PKG / "__init__.py")
+spec = importlib.util.spec_from_file_location("ag4te_under_test", PKG / "core.py")
 ag = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ag)
 
@@ -227,7 +227,7 @@ def test_run_dig_with_fake_runner(tmp_path):
 
     repo = ag.resolve_repo(str(root / "Repo One"), s)
     st = ag.run_dig(repo, ag.project_from_repo(repo), s, runner=runner)
-    assert calls == ["init", "mine", "build-db", "signals"]
+    assert calls == ["init", "mine", "build-db", "signals", "hotspots"]  # change risk runs last
     assert st["state"] == "done" and st["warnings"] == ["Finding signals: boom"]
     d = ag.load_dig("repo-one", s)
     assert d["commit_count"] == 3 and d["manifest"]["source"] == "git"
@@ -264,6 +264,58 @@ def test_devarch_failure_is_optional(tmp_path):
     assert ag.load_dig("r", s)["commit_count"] == 3
 
 
+def test_whats_new_rolls_after_a_successful_dig(tmp_path):
+    repo = tmp_path / "repo"
+    git_repo(repo)
+    settings = {
+        "repo_roots": str(tmp_path),
+        "data_dir": str(tmp_path / "state"),
+        "time_zone": "UTC",
+    }
+
+    signals = []
+
+    def runner(args, _settings):
+        if args[0] == "signals":
+            ag._write_json(
+                ag.project_dir("repo", _settings) / "data" / "detected-signals.json",
+                {"signals": signals},
+            )
+        return {"ok": True}
+
+    assert ag.run_dig(repo, "repo", settings, runner=runner)["state"] == "done"
+    previous = ag.load_dig("repo", settings)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "--allow-empty", "-qm", "feat(desktop): show deltas"],
+        check=True,
+        env={
+            **os.environ,
+            "GIT_AUTHOR_NAME": "Fixture",
+            "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+            "GIT_COMMITTER_NAME": "Fixture",
+            "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+        },
+    )
+    signals.append(
+        {"date": "2026-10-03", "type": "gap", "detail": "30-day gap", "strength": "strong"}
+    )
+    failed = ag.run_dig(
+        repo, "repo", settings, delta=True, runner=lambda a, s: {"ok": a[0] != "signals"}
+    )
+    assert failed["state"] == "failed"
+    assert ag.load_dig("repo", settings) == previous
+
+    assert ag.run_dig(repo, "repo", settings, runner=runner, delta=True)["state"] == "done"
+    report = ag.load_dig("repo", settings)["delta"]
+    assert report["commit_counts"] == {"code": 1, "merge": 0}
+    assert report["new_commits"][0]["scope"] == "desktop"
+    assert report["new_commits"][0]["subject"] == "feat(desktop): show deltas"
+    assert report["new_signals"] == signals
+    assert ag.run_dig(repo, "repo", settings, runner=runner, delta=True)["state"] == "done"
+    unchanged = ag.load_dig("repo", settings)["delta"]
+    assert unchanged["new_commits"] == unchanged["new_signals"] == []
+
+
 @pytest.mark.skipif(
     sys.platform == "win32",
     reason="plugin runs under the Hermes gateway on POSIX: shlex commands, process groups",
@@ -284,11 +336,10 @@ def test_run_devarch_scrubs_env(tmp_path, monkeypatch):
     assert ag.run_devarch([], {**s, "devarch_command": "'unbalanced"})["ok"] is False
 
 
-def test_slash_refuses_dig_on_gateway(monkeypatch):
-    monkeypatch.setenv("HERMES_PLATFORM", "telegram")
-    assert "off on chat platforms" in ag._slash("dig ~/x")
-    assert ag._slash("") == ag.USAGE
-    assert "names are" in ag._slash("show ../etc")
+def test_slash_refuses_dig_on_gateway():
+    assert "off on chat platforms" in ag.slash("dig ~/x", chat=True)
+    assert ag.slash("", chat=True) == ag.USAGE
+    assert "names are" in ag.slash("show ../etc", chat=True)
 
 
 # A real DevArch project; defaults to the demo shipped in the repo so CI always runs it.
@@ -410,7 +461,7 @@ def test_cancel_kills_running_command_then_resume_skips_done_steps(tmp_path):
     r = ag.start_dig(None, "r", s, resume=True, runner=runner)
     assert r["resumed"]
     st = _wait("r", s)
-    assert st["state"] == "done" and calls == ["mine", "build-db", "signals"]
+    assert st["state"] == "done" and calls == ["mine", "build-db", "signals", "hotspots"]
     with pytest.raises(ag.DigError):
         ag.start_dig(None, "r", s, resume=True)  # done: nothing to resume
 
@@ -572,7 +623,7 @@ def test_reloaded_plugin_keeps_running_digs(tmp_path):
     """A plugin reload (fresh import) must still see a dig the old copy started."""
     import threading
 
-    fresh_spec = importlib.util.spec_from_file_location("ag4te_reloaded", PKG / "__init__.py")
+    fresh_spec = importlib.util.spec_from_file_location("ag4te_reloaded", PKG / "core.py")
     fresh = importlib.util.module_from_spec(fresh_spec)
     fresh_spec.loader.exec_module(fresh)
     assert fresh._jobs is ag._jobs and fresh._jobs_lock is ag._jobs_lock
@@ -712,32 +763,6 @@ def test_story_empty_truncated_and_backfilled(tmp_path, monkeypatch):
     assert ag.load_dig("demo")["story"] == ag.story(d)
 
 
-def test_gateway_gate_fails_closed(monkeypatch):
-    for var in ("HERMES_PLATFORM", "HERMES_SESSION_PLATFORM", "HERMES_GATEWAY_SESSION"):
-        monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(ag, "_ctx", None)
-    assert ag._on_gateway() is False  # older Hermes classic CLI: nothing set
-    monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
-    assert ag._on_gateway() is True  # blank platform inside a gateway process
-    monkeypatch.delenv("HERMES_GATEWAY_SESSION")
-
-    class Ctx:
-        surface = ""
-
-        def session_surface(self):
-            return self.surface
-
-        def get_config(self, key, default=None):
-            return default
-
-    ctx = Ctx()
-    monkeypatch.setattr(ag, "_ctx", ctx)
-    assert ag._on_gateway() is True  # newer Hermes: blank means no local session
-    for plat, chat in (("cli", False), ("desktop", False), ("discord", True), ("weird", True)):
-        ctx.surface = plat
-        assert ag._on_gateway() is chat, plat
-
-
 def test_gateway_gets_summaries_and_cannot_stop(tmp_path, monkeypatch):
     s = {"data_dir": str(tmp_path / "data")}
     pdir = ag.project_dir("demo", s)
@@ -745,15 +770,13 @@ def test_gateway_gets_summaries_and_cannot_stop(tmp_path, monkeypatch):
     ag._set_status(pdir, state="failed", error="Mining commits: /home/someone/demo: boom")
     monkeypatch.setattr(ag, "snapshot_settings", lambda: s)
     monkeypatch.setattr(ag, "_cfg", lambda k, settings=None: s.get(k, ag.DEFAULTS[k]))
-    monkeypatch.setenv("HERMES_PLATFORM", "telegram")
-    assert "off on chat platforms" in ag._slash("stop demo")
-    status = ag._slash("status demo")
+    assert "off on chat platforms" in ag.slash("stop demo", chat=True)
+    status = ag.slash("status demo", chat=True)
     assert "someone" not in status and json.loads(status)["state"] == "failed"
-    assert ag._slash("list") == "1 dig: 1 failed"
-    assert "someone" not in ag._tool({})
-    monkeypatch.setenv("HERMES_PLATFORM", "cli")
-    assert "boom" in ag._slash("status demo")
-    assert ag._slash("list").startswith("demo: failed")
+    assert ag.slash("list", chat=True) == "1 dig: 1 failed"
+    assert "someone" not in ag.dig_tool({}, chat=True)
+    assert "boom" in ag.slash("status demo", chat=False)
+    assert ag.slash("list", chat=False).startswith("demo: failed")
 
 
 def test_same_folder_name_in_two_roots_gets_two_projects(tmp_path):
@@ -859,7 +882,7 @@ def test_stale_lease_reclaim_does_not_remove_a_replacement(tmp_path):
 import importlib.util, sys, time
 from pathlib import Path
 pkg, root, data, observed, installed, result, other = sys.argv[1:]
-spec = importlib.util.spec_from_file_location('ag4te_child', Path(pkg) / '__init__.py')
+spec = importlib.util.spec_from_file_location('ag4te_child', Path(pkg) / 'core.py')
 ag = importlib.util.module_from_spec(spec); spec.loader.exec_module(ag)
 original = ag.read_lease
 def read_lease(settings=None, *, _locked=False):
@@ -887,7 +910,7 @@ while not Path(other).exists() and time.monotonic() < deadline:
 import importlib.util, sys
 from pathlib import Path
 pkg, root, data, installed, result = sys.argv[1:]
-spec = importlib.util.spec_from_file_location('ag4te_child', Path(pkg) / '__init__.py')
+spec = importlib.util.spec_from_file_location('ag4te_child', Path(pkg) / 'core.py')
 ag = importlib.util.module_from_spec(spec); spec.loader.exec_module(ag)
 original = ag.os.link
 def link(source, target, *args, **kwargs):

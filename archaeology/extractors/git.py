@@ -160,6 +160,41 @@ def extract_git_log_with_stats(repo_path: str, output_path: str, verbose: bool =
     return int(_git(repo_path, "rev-list", "--all", "--count").strip())
 
 
+# One record per commit (U+001E), fields split by U+001F, co-author and Generated-by trailers
+# split by U+001D: the layout ``archaeology.hotspots.parse_log`` reads.
+NUMSTAT_FORMAT = (
+    "%x1e%H%x1f%at%x1f%aN%x1f%aE%x1f%P%x1f%s%x1f"
+    "%(trailers:key=Co-authored-by,valueonly,separator=%x1d)%x1f"
+    "%(trailers:key=Generated-By,valueonly,separator=%x1d)"
+)
+
+
+def read_numstat_log(
+    repo_path: str, *, history: str = "head", max_commits: int | None = None
+) -> str:
+    """Every commit with its per-file line counts, for the change-risk analyses.
+
+    ``history`` is ``head`` (the current branch) or ``all`` (every local ref). Author time is
+    epoch seconds and ``.mailmap`` is applied, as in ``extract_git_log``. ``max_commits`` keeps
+    only the most recent commits.
+    """
+    if history not in ("head", "all"):
+        raise ValueError("history must be 'head' or 'all'")
+    args = [
+        "log",
+        "--no-show-signature",
+        "--use-mailmap",
+        "--no-renames",
+        "--no-color",
+        "--numstat",
+        f"--format={NUMSTAT_FORMAT}",
+    ]
+    if max_commits is not None:
+        args.append(f"--max-count={int(max_commits)}")
+    args.append("--all" if history == "all" else "HEAD")
+    return _git(repo_path, *args)
+
+
 def get_repo_list(repo_path: str) -> list[str]:
     """Get list of all repos accessible from the given path (for multi-repo extraction)."""
     # If it's a GitHub user/org, use gh API
