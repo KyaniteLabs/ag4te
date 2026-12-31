@@ -45,7 +45,7 @@ def _manifest_name(default: str = "ag4te") -> str:
 
 PLUGIN_NAME = _manifest_name()
 # The DevArch commit this plugin release was tested against.
-DEVARCH_PIN = "2de71cefc7779b0883cd81bc400dbf3f07185874"
+DEVARCH_PIN = "b2ac067acefbb752a6af5c93fa857256a2768c11"
 # Version pins for DevArch's dependency closure, made for DEVARCH_PIN (see the file header).
 DEVARCH_CONSTRAINTS = Path(__file__).resolve().parent / "devarch-constraints.txt"
 
